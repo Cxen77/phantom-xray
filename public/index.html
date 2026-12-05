@@ -95,7 +95,9 @@
   .cam .nm { font: 600 14px var(--font-mono); }
   .cam .tags { display: flex; gap: 6px; flex-wrap: wrap; }
   .cam .vwrap { position: relative; background: #000; display: none; margin: 0 12px; border-radius: 10px; overflow: hidden; }
-  .cam video { width: 100%; display: block; background: #000; aspect-ratio: 16/9; object-fit: contain; }
+  .cam video, .cam img.fb { width: 100%; display: block; background: #000; aspect-ratio: 16/9; object-fit: contain; }
+  .cam img.fb { display: none; }
+  .cam .vtag { position: absolute; right: 8px; top: 8px; font: 600 10.5px var(--font-mono); color: #fff; background: #0009; padding: 2px 7px; border-radius: 999px; pointer-events: none; z-index: 2; }
   .cam canvas.ov { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
   .cam .meta { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 16px; padding: 14px 18px 18px; font-size: 12.5px; }
   .cam .meta div span { display: block; color: var(--muted-foreground); font-size: 12px; margin-bottom: 2px; }
@@ -267,7 +269,12 @@
           <div class="card" id="joinCard">
             <div class="card-h"><h3 class="card-t"><svg><use href="#i-qr"/></svg>Add a camera</h3></div>
             <div class="card-b">
-              <div class="join">
+              <div id="tokBanner" style="display:none;margin-bottom:12px;padding:10px 12px;border-radius:10px;border:1px solid var(--warning);background:rgba(255,212,0,.08);font-size:12.5px;line-height:1.45">
+                <div style="font-weight:600;color:var(--warning);margin-bottom:4px">QR code locked on public link</div>
+                <div class="muted" style="margin-bottom:8px">Open the dashboard on this computer (<a id="tokLocal" href="http://localhost:8081" style="color:var(--primary)">localhost</a>) to add a camera immediately, or paste the join token from <code>data/token.txt</code>:</div>
+                <div class="row"><input id="tokIn" placeholder="Paste join token" style="flex:1;min-width:120px;height:30px"><button class="btn btn-sm btn-primary" id="tokGo">Unlock QR</button></div>
+              </div>
+              <div class="join" id="joinBox">
                 <div id="qr"></div>
                 <div style="min-width:0">
                   <div class="small muted" id="joinKind">…</div>
@@ -279,18 +286,40 @@
               <div class="facts" id="ngrokBox"></div>
             </div>
           </div>
+          <div class="card" id="calCard">
+            <div class="card-h"><h3 class="card-t"><svg><use href="#i-target"/></svg>Calibration status</h3><span class="grow"></span><span class="badge" id="calBadge">0 / 0 placed</span><button class="btn btn-sm btn-ghost" id="openCalTab">Setup</button></div>
+            <div class="card-b" style="padding-top:6px">
+              <div class="people" id="calList"><div class="emptyline">No cameras connected yet.</div></div>
+              <div class="row" style="margin-top:10px">
+                <button class="btn btn-sm btn-primary" id="ovAcStart"><svg class="i"><use href="#i-play"/></svg>Auto-calibrate</button>
+                <button class="btn btn-sm" id="ovAcApply" disabled><svg class="i"><use href="#i-check"/></svg>Apply</button>
+                <button class="btn btn-sm btn-ghost" id="ovAcStop" style="display:none">Stop</button>
+              </div>
+              <div id="ovAcStatus" class="small muted" style="margin-top:8px;line-height:1.45"></div>
+            </div>
+          </div>
           <div class="card" id="peopleCard">
             <div class="card-h"><h3 class="card-t"><svg><use href="#i-users"/></svg>People</h3><span class="grow"></span><span class="badge" id="peopleBadge">0</span></div>
             <div class="card-b" style="padding-top:6px"><div class="people" id="tracks"><div class="emptyline">Nobody tracked right now.</div></div></div>
           </div>
         </div>
       </div>
+
+      <div class="card" id="camsCard" style="margin-top:16px">
+        <div class="card-h">
+          <h3 class="card-t"><svg><use href="#i-cam"/></svg>Live camera feeds</h3>
+          <span class="grow"></span>
+          <span class="badge" id="camsBadge">0</span>
+          <button class="btn btn-sm btn-ghost" id="openCamsTab">Full view</button>
+        </div>
+        <div class="card-b"><div id="camsOverviewSlot"><div class="camgrid" id="cams"></div></div></div>
+      </div>
     </section>
 
     <!-- ======================================================= CAMERAS -->
     <section class="page" id="page-cameras">
-      <div class="ph"><div><h1>Cameras</h1><p>Every connected phone or camera, where it is on the map and what it detects. Press <b>View</b> for its live video.</p></div></div>
-      <div class="camgrid" id="cams"></div>
+      <div class="ph"><div><h1>Cameras</h1><p>Every connected phone or camera, where it is on the map and what it detects. Live stream starts automatically (with JPEG relay fallback over ngrok).</p></div></div>
+      <div id="camsPageSlot"></div>
     </section>
 
     <!-- ======================================================= CALIBRATION -->
@@ -414,6 +443,9 @@ function show(view, focus) {
   document.querySelectorAll('.navi[data-view]').forEach(n => n.classList.toggle('on', n.dataset.view === view && (n.dataset.focus || '') === (focus || '')));
   $('crumb').textContent = TITLES[view];
   document.body.classList.remove('navopen');
+  const camsEl = $('cams');
+  const camsSlot = view === 'cameras' ? $('camsPageSlot') : $('camsOverviewSlot');
+  if (camsEl && camsSlot && camsEl.parentNode !== camsSlot) camsSlot.appendChild(camsEl);
   if (focus) { const el = $(focus); if (el) { el.scrollIntoView({ behavior: 'smooth', block: 'center' }); el.animate([{ boxShadow: '0 0 0 3px var(--ring)' }, { boxShadow: 'var(--surface-shadow)' }], { duration: 1400 }); } }
   else $('scroll').scrollTop = 0;
   if (location.hash.slice(1) !== view) history.replaceState(null, '', '#' + view);
@@ -421,6 +453,8 @@ function show(view, focus) {
 }
 document.querySelectorAll('.navi[data-view]').forEach(n => n.onclick = () => show(n.dataset.view, n.dataset.focus));
 $('addCamBtn').onclick = () => show('overview', 'joinCard');
+$('openCamsTab').onclick = () => show('cameras');
+$('openCalTab').onclick = () => show('calibration');
 $('navScrim').onclick = () => document.body.classList.remove('navopen');
 $('navToggle').onclick = () => document.body.classList.toggle(matchMedia('(max-width: 900px)').matches ? 'navopen' : 'collapsed');
 
@@ -432,10 +466,15 @@ setTheme(document.documentElement.dataset.theme || 'dark');
 const rgba = (hex, a) => { const h = hex.replace('#', ''); const n = parseInt(h.length === 3 ? h.split('').map(c => c + c).join('') : h, 16); return `rgba(${n >> 16 & 255},${n >> 8 & 255},${n & 255},${a})`; };
 
 // ---------------------------------------------------------------- hub connection
-client.on('open', () => { $('conn').textContent = 'Connected'; $('connBox').classList.add('live'); });
+client.on('open', () => { denied = false; $('conn').textContent = 'Connected'; $('connBox').classList.add('live'); if ($('tokBanner')) $('tokBanner').style.display = 'none'; if ($('joinBox')) $('joinBox').style.display = ''; });
 let denied = false;
 client.on('close', () => { $('conn').textContent = denied ? 'Join token needed' : 'Reconnecting…'; $('connBox').classList.remove('live'); });
-client.on('denied', () => { denied = true; client.stopped = true; $('summary').textContent = 'This dashboard needs the join token: open it on the hub computer, or add ?k=<token> to the address.'; });
+client.on('denied', () => {
+  denied = true; client.stopped = true;
+  $('summary').textContent = 'This dashboard needs the join token: open it with ?k=<token> from the server log, or unlock below.';
+  if ($('tokBanner')) $('tokBanner').style.display = 'block';
+  if ($('joinBox')) $('joinBox').style.display = 'none';
+});
 let simOn = false;
 client.on('config', (c) => {
   simOn = !!c.sim;
@@ -471,7 +510,7 @@ function renderKpis() {
   const placed = cams.filter(c => c.calibrated).length;
   const live = tracks.filter(t => !t.coast), coast = tracks.length - live.length;
   const multi = live.filter(t => t.seenBy.length >= 2).length;
-  $('navCams').textContent = cams.length; $('navPeople').textContent = live.length; $('peopleBadge').textContent = `${live.length} live${coast ? ` · ${coast} last seen` : ''}`;
+  $('navCams').textContent = cams.length; $('camsBadge').textContent = `${cams.length} camera${cams.length === 1 ? '' : 's'}`; $('navPeople').textContent = live.length; $('peopleBadge').textContent = `${live.length} live${coast ? ` · ${coast} last seen` : ''}`;
   $('kCams').innerHTML = `${cams.length}`;
   $('kCamsSub').innerHTML = !cams.length ? 'none connected' : placed === cams.length ? `<span class="badge ok">${icon('check', 'width:12px;height:12px')}all on the map</span>`
     : `<span class="badge warn">${cams.length - placed} not on the map</span> ${placed} placed`;
@@ -479,6 +518,7 @@ function renderKpis() {
   $('kPeopleSub').innerHTML = !tracks.length ? 'nobody in view' : `${multi} seen by 2+ cameras${coast ? ` · <span class="badge">${coast} last seen</span>` : ''}`;
   const d = new Date();
   $('summary').textContent = `${d.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' })} · ${cams.length} camera${cams.length === 1 ? '' : 's'} · ${live.length} ${live.length === 1 ? 'person' : 'people'} tracked` + (simOn ? ' · simulation on' : '');
+  renderCalStatus();
 }
 function renderLatencyKpi() {
   const e = lastStats.e2e_display, h = lastStats.capture_to_hub;
@@ -565,12 +605,33 @@ addEventListener('resize', drawLatChart);
 
 // ---------------------------------------------------------------- join link + QR (ngrok public link preferred)
 let joinLinks = [], joinIdx = 0;
+$('tokGo').onclick = () => {
+  const v = $('tokIn').value.trim(); if (!v) return;
+  try { localStorage.setItem('eye-k', v); } catch (e) {}
+  const u = new URL(location.href); u.searchParams.set('k', v); location.href = u.toString();
+};
+$('tokIn').onkeydown = (e) => { if (e.key === 'Enter') $('tokGo').click(); };
 function loadInfo() {
-  fetch('/api/info', { cache: 'no-store' }).then(r => r.json()).then(info => {
+  const kq = window.eyeToken ? '?k=' + encodeURIComponent(window.eyeToken) : '';
+  fetch('/api/info' + kq, { cache: 'no-store' }).then(r => r.json()).then(info => {
     lastInfo = info;
+    if (info.token) {
+      window.eyeToken = info.token;
+      try { localStorage.setItem('eye-k', info.token); } catch (e) {}
+    }
+    const locked = denied || info.authed === false;
+    $('tokBanner').style.display = locked ? 'block' : 'none';
+    $('joinBox').style.display = locked ? 'none' : '';
+    $('joinHint').style.display = locked ? 'none' : '';
+    const mPort = ((info.http && info.http[0]) || '').match(/:(\d+)/);
+    if ($('tokLocal') && mPort) {
+      $('tokLocal').href = `http://localhost:${mPort[1]}`;
+      $('tokLocal').textContent = `http://localhost:${mPort[1]}`;
+    }
     $('ver').textContent = 'v' + info.version;
     const local = /^(localhost|127\.0\.0\.1)$/.test(location.hostname);
-    const links = [], k = info.token ? '?k=' + info.token : '';
+    const tok = info.token || (info.authed && window.eyeToken) || '';
+    const links = [], k = tok ? '?k=' + encodeURIComponent(tok) : '';
     if (info.public) links.push({ kind: 'Internet link (ngrok) — any network', url: info.public + '/c' + k });
     else if (!local && location.protocol === 'https:') links.push({ kind: 'Public link', url: location.origin + '/c' + k });
     info.https.forEach(u => links.push({ kind: 'Same Wi-Fi link', url: u + '/c' + k }));
@@ -581,7 +642,8 @@ function loadInfo() {
     const det = g.ready ? `<span class="badge ok dot">ready</span> ${esc(g.device || 'GPU')}${g.ms ? ' · ' + g.ms + ' ms' : ''}`
       : g.status === 'off' || g.status === 'missing' ? '<span class="badge">off</span> phones detect on their own'
       : `<span class="badge warn">${esc(g.status || 'starting')}</span> loading models…`;
-    const net = st === 'running' ? `<span class="badge ok dot">ngrok</span> <a href="${esc(info.public)}" target="_blank" style="color:var(--primary)">${esc(info.public)}</a>`
+    const pubDash = info.public ? info.public + '/' + k : '';
+    const net = st === 'running' ? `<span class="badge ok dot">ngrok</span> <a href="${esc(pubDash)}" target="_blank" style="color:var(--primary)">${esc(info.public)}</a>`
       : st === 'starting' ? '<span class="badge">starting ngrok…</span>'
       : st === 'not-installed' ? 'Same Wi-Fi only. For any network: <code>brew install ngrok</code>, then <code>ngrok config add-authtoken &lt;token&gt;</code> and restart.'
       : st === 'needs-auth' ? '<span class="badge warn">ngrok needs a token</span> <code>ngrok config add-authtoken &lt;token&gt;</code>, then restart.'
@@ -606,15 +668,56 @@ loadInfo(); setInterval(loadInfo, 4000);
 client.on('public-url', loadInfo);
 $('copy').onclick = () => { navigator.clipboard.writeText($('joinUrl').textContent); $('copy').innerHTML = icon('check') + 'Copied'; setTimeout(() => { $('copy').innerHTML = icon('copy') + 'Copy link'; }, 1500); };
 
-// ---------------------------------------------------------------- auto-calibration
+// ---------------------------------------------------------------- auto-calibration + overview status
+let lastAutocal = null;
+const camIndices = new Map();
+let nextCamIdx = 0;
+function camLabel(c) {
+  if (!c) return 'Cam';
+  if (typeof c === 'string') c = (world.cams || []).find(x => x.id === c) || { id: c, name: c };
+  if (!camIndices.has(c.id)) camIndices.set(c.id, nextCamIdx++);
+  const tag = 'Cam ' + camIndices.get(c.id);
+  return (c.name && !/^CAM-/i.test(c.name) && c.name !== c.id) ? `${tag} (${c.name})` : tag;
+}
+function renderCalStatus() {
+  const cams = world.cams || [];
+  const placed = cams.filter(c => c.calibrated).length;
+  $('calBadge').textContent = `${placed} / ${cams.length} placed`;
+  $('calBadge').className = 'badge ' + (!cams.length ? '' : placed === cams.length ? 'ok' : 'warn');
+  $('calList').innerHTML = cams.length ? cams.map(c => {
+    const cls = c.calibrated ? '' : ' coast';
+    const method = c.track || (c.pose ? 'calibrated' : (c.ar ? 'waiting for AR align / sync' : 'not calibrated'));
+    const pos = c.pose ? `(${c.pose.C[0].toFixed(1)}, ${c.pose.C[1].toFixed(1)}) h ${c.pose.C[2].toFixed(1)}m` : (c.ar ? 'AR' : 'video');
+    return `<div class="prow"><span class="pd${cls}" style="background:${c.calibrated ? 'var(--success)' : 'transparent'};border-color:var(--warning);box-shadow:none"></span><b>${esc(camLabel(c))}</b>` +
+      `<span class="pv">${esc(method)}</span><span class="pp">${esc(pos)}</span></div>`;
+  }).join('') : '<div class="emptyline">No cameras connected yet.</div>';
+  const m = lastAutocal;
+  $('ovAcStart').disabled = !cams.length;
+  $('ovAcApply').disabled = !m || !m.active || (m.solved || []).length < 2;
+  $('ovAcApply').classList.toggle('btn-primary', !$('ovAcApply').disabled);
+  $('ovAcStop').style.display = m && m.active ? '' : 'none';
+  if (m && (m.active || m.applied || Object.keys(m.status || {}).length)) {
+    $('ovAcStatus').innerHTML = $('acStatus').innerHTML;
+  } else if (survey && (survey.built || survey.collecting)) {
+    $('ovAcStatus').innerHTML = $('svStatus').innerHTML;
+  } else {
+    $('ovAcStatus').textContent = cams.some(c => !c.calibrated)
+      ? 'Start AR on first phone for (0,0) auto-origin, or click Auto-calibrate and walk across views.'
+      : cams.length ? 'All connected cameras are calibrated on the shared map.' : '';
+  }
+}
 function refreshOrigin() {
   const sel = $('acOrigin'), cur = sel.value;
   const opts = world.cams.map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('');
   if (sel.dataset.o !== opts) { sel.innerHTML = opts || '<option value="">no cameras</option>'; sel.dataset.o = opts; if (world.cams.some(c => c.id === cur)) sel.value = cur; }
   renderSurvey();
+  renderCalStatus();
 }
-$('acStart').onclick = () => { if (!world.cams.length) return alert('Connect cameras first'); client.send({ type: 'autocal-start', origin: $('acOrigin').value, personH: +$('acH').value || 1.7 }); };
+const startAutocal = () => { if (!world.cams.length) return alert('Connect cameras first'); client.send({ type: 'autocal-start', origin: $('acOrigin').value || (world.cams[0] && world.cams[0].id) || '', personH: +$('acH').value || 1.7 }); };
+$('acStart').onclick = startAutocal;
+$('ovAcStart').onclick = startAutocal;
 $('acStop').onclick = () => client.send({ type: 'autocal-stop' });
+$('ovAcStop').onclick = () => client.send({ type: 'autocal-stop' });
 // survey map
 let survey = {};
 function renderSurvey() {
@@ -629,18 +732,22 @@ function renderSurvey() {
     : (s.collecting ? `<span class="badge warn dot">walking</span> <b>${esc(s.collectingName || '')}</b> · ` : s.built ? '<span class="badge ok">map ready</span> ' : '')
       + `${s.frames || 0} key images · ${(s.points || 0).toLocaleString()} map points`
       + (s.lastBuild && s.lastBuild.pairs != null ? ` · built from ${s.lastBuild.pairs} image pairs` : '');
+  renderCalStatus();
 }
 client.on('survey-status', (m) => { survey = m; renderSurvey(); });
 $('svStart').onclick = () => { const cam = $('svCam').value; if (!cam) return alert('Connect a phone in AR mode first'); client.send({ type: 'survey', action: 'start', cam }); };
 $('svBuild').onclick = () => client.send({ type: 'survey', action: 'build' });
 $('svClear').onclick = () => { if (confirm('Delete the survey map? Cameras will need markers, a walker or a new survey to place themselves.')) client.send({ type: 'survey', action: 'clear' }); };
 $('acApply').onclick = () => client.send({ type: 'autocal-apply' });
+$('ovAcApply').onclick = () => client.send({ type: 'autocal-apply' });
 client.on('autocal-status', (m) => {
+  lastAutocal = m;
   const name = (id) => (world.cams.find(c => c.id === id) || {}).name || id;
   const rows = Object.entries(m.status || {}).map(([id, t]) => `<div>${(m.solved || []).includes(id) ? `<span style="color:var(--success)">✓</span>` : `<span style="color:var(--warning)">…</span>`} <b>${esc(name(id))}</b> ${esc(t)}</div>`).join('');
   $('acStatus').innerHTML = (m.applied ? '<div><span class="badge ok">applied</span> cameras now know their real positions.</div>' : m.active ? '<div><span class="badge warn dot">collecting</span> walk slowly through every view.</div>' : '') + rows;
   $('acApply').disabled = !m.active || (m.solved || []).length < 2;
   $('acApply').classList.toggle('btn-primary', !$('acApply').disabled);
+  renderCalStatus();
 });
 
 // ---------------------------------------------------------------- layout editor
@@ -682,8 +789,11 @@ $('mkSave').onclick = () => $('ptSave').onclick();
 const cards = new Map();
 const PV_EDGES = [[5, 6], [5, 7], [7, 9], [6, 8], [8, 10], [5, 11], [6, 12], [11, 12], [11, 13], [13, 15], [12, 14], [14, 16], [0, 5], [0, 6]];
 function drawCamOverlay(el, c) {
-  const wrap = el.querySelector('.vwrap'), v = el.querySelector('video'), cv = el.querySelector('canvas.ov');
-  if (!wrap || wrap.style.display === 'none' || !v.videoWidth) return;
+  const wrap = el.querySelector('.vwrap'), v = el.querySelector('video'), fb = el.querySelector('img.fb'), cv = el.querySelector('canvas.ov');
+  if (!wrap || wrap.style.display === 'none') return;
+  const useFb = fb && fb.style.display !== 'none';
+  const mw = useFb ? fb.naturalWidth : v.videoWidth, mh = useFb ? fb.naturalHeight : v.videoHeight;
+  if (!mw || !mh) return;
   const r = wrap.getBoundingClientRect();
   const W = Math.round(r.width), H = Math.round(r.height);
   if (!W || !H) return;
@@ -692,8 +802,8 @@ function drawCamOverlay(el, c) {
   ctx.clearRect(0, 0, W, H);
   const dets = c.preview || [];
   if (!dets.length) return;
-  const s = Math.min(W / v.videoWidth, H / v.videoHeight);
-  const rw = v.videoWidth * s, rh = v.videoHeight * s;
+  const s = Math.min(W / mw, H / mh);
+  const rw = mw * s, rh = mh * s;
   const ox = (W - rw) / 2, oy = (H - rh) / 2;
   const px = (x, y) => [ox + x * rw, oy + y * rh];
   for (const d of dets) {
@@ -733,26 +843,82 @@ function drawCamOverlay(el, c) {
     ctx.restore();
   }
 }
+function stopFeed(id, el) {
+  el.dataset.watching = '0';
+  if (el._fbTimer) { clearTimeout(el._fbTimer); el._fbTimer = null; }
+  if (el._rtcTimer) { clearTimeout(el._rtcTimer); el._rtcTimer = null; }
+  client.unwatch(id);
+  const wrap = el.querySelector('.vwrap'), v = el.querySelector('video'), fb = el.querySelector('img.fb'), b = el.querySelector('.vw'), vt = el.querySelector('.vtag');
+  if (v) { v.srcObject = null; v.style.display = 'block'; }
+  if (fb) { fb.style.display = 'none'; fb.removeAttribute('src'); }
+  if (wrap) wrap.style.display = 'none';
+  if (vt) vt.textContent = '';
+  if (b) b.innerHTML = icon('play') + 'View';
+}
+function startJpegFallback(id, el) {
+  if (el.dataset.watching !== '1') return;
+  const v = el.querySelector('video'), fb = el.querySelector('img.fb'), vt = el.querySelector('.vtag');
+  if (v && v.srcObject && v.videoWidth > 0) return; // WebRTC already delivering frames
+  v.style.display = 'none'; fb.style.display = 'block';
+  vt.textContent = 'Live JPEG';
+  const kq = window.eyeToken ? '&k=' + encodeURIComponent(window.eyeToken) : '';
+  const pull = () => {
+    if (el.dataset.watching !== '1' || !cards.has(id)) return;
+    if (v && v.srcObject && v.videoWidth > 0) { v.style.display = 'block'; fb.style.display = 'none'; vt.textContent = 'WebRTC'; return; }
+    if (document.hidden) { el._fbTimer = setTimeout(pull, 400); return; }
+    fb.onload = () => {
+      const cam = (world.cams || []).find(x => x.id === id);
+      if (cam) drawCamOverlay(el, cam);
+      if (el.dataset.watching === '1') el._fbTimer = setTimeout(pull, 110);
+    };
+    fb.onerror = () => { if (el.dataset.watching === '1') el._fbTimer = setTimeout(pull, 600); };
+    fb.src = `/api/frame?id=${encodeURIComponent(id)}${kq}&t=${Date.now()}`;
+  };
+  pull();
+}
+function startFeed(id, el) {
+  if (el.dataset.watching === '1') return;
+  el.dataset.watching = '1';
+  const wrap = el.querySelector('.vwrap'), v = el.querySelector('video'), fb = el.querySelector('img.fb'), b = el.querySelector('.vw'), vt = el.querySelector('.vtag');
+  wrap.style.display = 'block'; v.style.display = 'block'; fb.style.display = 'none';
+  vt.textContent = 'Connecting…';
+  b.innerHTML = icon('x') + 'Hide';
+  clearTimeout(el._rtcTimer);
+  el._rtcTimer = setTimeout(() => { if (!v.videoWidth) startJpegFallback(id, el); }, 2000);
+  client.watch(id).then(stream => {
+    if (el.dataset.watching !== '1') return;
+    v.srcObject = stream; v.play().catch(() => {});
+    v.onloadeddata = () => { if (v.videoWidth > 0) { clearTimeout(el._fbTimer); fb.style.display = 'none'; v.style.display = 'block'; vt.textContent = 'WebRTC'; } };
+  }).catch(() => {
+    if (el.dataset.watching === '1') startJpegFallback(id, el);
+  });
+}
+client.on('lost', (cid) => {
+  const el = cards.get(cid);
+  if (el && el.dataset.watching === '1') {
+    const v = el.querySelector('video');
+    if (v) v.srcObject = null;
+    startJpegFallback(cid, el);
+  }
+});
 function renderCams() {
   const box = $('cams');
   const ids = new Set(world.cams.map(c => c.id));
-  for (const [id, el] of cards) if (!ids.has(id)) { el.remove(); cards.delete(id); client.unwatch(id); }
+  for (const [id, el] of cards) if (!ids.has(id)) { stopFeed(id, el); el.remove(); cards.delete(id); }
   for (const c of world.cams) {
     let el = cards.get(c.id);
     if (!el) {
       el = document.createElement('div'); el.className = 'card cam';
       el.innerHTML = `<div class="card-h"><svg class="i" style="color:var(--cam)"><use href="#i-cam"/></svg><span class="nm"></span><span class="tags"></span><span class="grow"></span><button class="btn btn-sm vw">${icon('play')}View</button></div>` +
-        `<div class="vwrap"><video playsinline muted autoplay></video><canvas class="ov"></canvas></div><div class="meta"></div>`;
-      el.querySelector('.vw').onclick = async () => {
-        const wrap = el.querySelector('.vwrap'), v = el.querySelector('video'), b = el.querySelector('.vw');
-        if (v.srcObject) { client.unwatch(c.id); v.srcObject = null; wrap.style.display = 'none'; b.innerHTML = icon('play') + 'View'; return; }
-        b.textContent = 'Connecting…';
-        try { v.srcObject = await client.watch(c.id); wrap.style.display = 'block'; v.play().catch(() => {}); b.innerHTML = icon('x') + 'Hide'; }
-        catch (e) { b.innerHTML = icon('play') + 'Retry'; }
+        `<div class="vwrap"><video playsinline muted autoplay></video><img class="fb" alt="Camera live preview"><canvas class="ov"></canvas><span class="vtag"></span></div><div class="meta"></div>`;
+      el.querySelector('.vw').onclick = () => {
+        if (el.dataset.watching === '1') { el.dataset.userHid = '1'; stopFeed(c.id, el); }
+        else { el.dataset.userHid = '0'; startFeed(c.id, el); }
       };
       box.appendChild(el); cards.set(c.id, el);
+      if (!c.sim && el.dataset.userHid !== '1') startFeed(c.id, el);
     }
-    el.querySelector('.nm').textContent = c.name;
+    el.querySelector('.nm').textContent = camLabel(c) + (c.name && /^CAM-/i.test(c.name) ? ` · ${c.name}` : '');
     el.querySelector('.tags').innerHTML = (c.sim ? '<span class="badge sim">sim</span>' : '') + (c.calibrated ? '<span class="badge ok">on the map</span>' : '<span class="badge warn">not on the map</span>') +
       (c.ar ? '<span class="badge info">AR</span>' : c.gyro ? '<span class="badge">gyro</span>' : '');
     const seen = world.tracks.filter(t => t.seenBy.includes(c.id)).length;
@@ -767,16 +933,36 @@ function renderCams() {
   else { const p = box.querySelector(':scope > .card:not(.cam)'); if (p) p.remove(); }
 }
 function renderTracks() {
-  const name = (id) => (world.cams.find(c => c.id === id) || {}).name || id;
+  const name = (id) => camLabel(id);
   const tr = world.tracks.slice().sort((a, b) => (a.coast - b.coast) || a.id - b.id);
-  $('tracks').innerHTML = tr.length ? tr.map(t => `<div class="prow"><span class="pd${t.coast ? ' coast' : ''}"></span><b>T${t.id}</b>` +
-    `<span class="pv">${t.self ? `carrying ${esc(name(t.self))}${t.seenBy.length ? ' · seen by ' + t.seenBy.map(name).map(esc).join(', ') : ' · not in any camera view'}` : t.coast ? `last seen ${(t.stale / 1000).toFixed(0)} s ago${t.lastBy ? ' by ' + esc(name(t.lastBy)) : ''}` : 'seen by ' + (t.seenBy.map(name).map(esc).join(', ') || '—')}</span>` +
+  $('tracks').innerHTML = tr.length ? tr.map(t => `<div class="prow"><span class="pd${t.coast ? ' coast' : ''}"></span><b>Person ${t.id}</b>` +
+    `<span class="pv">${t.self ? `with ${esc(name(t.self))}${t.seenBy.length ? ' · seen by ' + t.seenBy.map(name).map(esc).join(', ') : ''}` : t.coast ? `last seen ${(t.stale / 1000).toFixed(0)} s ago${t.lastBy ? ' by ' + esc(name(t.lastBy)) : ''}` : 'seen by ' + (t.seenBy.map(name).map(esc).join(', ') || '—')}</span>` +
     `<span class="pp">${floorsOf().length > 1 ? esc(floorAt(t.z).name) + ' · ' : ''}${t.x.toFixed(1)}, ${t.y.toFixed(1)}${t.sk3 ? ' · 3D' : ''}</span></div>`).join('') : '<div class="emptyline">Nobody tracked right now.</div>';
 }
 
 // ---------------------------------------------------------------- map
 const cv = $('map'), ctx = cv.getContext('2d');
 let view = { cx: 1, cy: 1, k: 60 };
+const camSmooth = new Map();
+function smoothCamPose(c) {
+  if (!c.pose) return null;
+  let s = camSmooth.get(c.id);
+  if (!s) {
+    s = { C: c.pose.C.slice(), yaw: c.pose.yaw || 0, pitch: c.pose.pitch || 0 };
+    camSmooth.set(c.id, s);
+  } else {
+    const dc = Math.hypot(c.pose.C[0] - s.C[0], c.pose.C[1] - s.C[1], c.pose.C[2] - s.C[2]);
+    const dyaw = Math.atan2(Math.sin((c.pose.yaw || 0) - s.yaw), Math.cos((c.pose.yaw || 0) - s.yaw));
+    const ap = dc < 0.015 ? 0.04 : dc < 0.05 ? 0.14 : 0.45;
+    const ar = Math.abs(dyaw) < 0.02 ? 0.06 : Math.abs(dyaw) < 0.08 ? 0.18 : 0.5;
+    s.C[0] += ap * (c.pose.C[0] - s.C[0]);
+    s.C[1] += ap * (c.pose.C[1] - s.C[1]);
+    s.C[2] += ap * (c.pose.C[2] - s.C[2]);
+    s.yaw += ar * dyaw;
+    s.pitch += ar * ((c.pose.pitch || 0) - s.pitch);
+  }
+  return { ...c.pose, C: s.C, yaw: s.yaw, pitch: s.pitch };
+}
 function fit() {
   const pts = [];
   (layout ? layout.points : []).forEach(p => pts.push([p.x, p.y]));
@@ -841,24 +1027,25 @@ function draw(now) {
   });
   // cameras
   for (const c of w.cams) {
-    if (!c.pose) continue;
-    ctx.globalAlpha = viewFloor != null && floorAt(c.pose.C[2] - 0.9).z !== viewFloor ? 0.25 : 1;
-    const [u, v] = W2S(c.pose.C[0], c.pose.C[1]);
+    const sp = smoothCamPose(c);
+    if (!sp) continue;
+    ctx.globalAlpha = viewFloor != null && floorAt(sp.C[2] - 0.9).z !== viewFloor ? 0.25 : 1;
+    const [u, v] = W2S(sp.C[0], sp.C[1]);
     if (c.pose.foot && c.pose.foot.length > 2) { // what this camera covers on the floor
       ctx.fillStyle = rgba(C.cam, 0.10); ctx.strokeStyle = rgba(C.cam, 0.5); ctx.lineWidth = lw;
       ctx.beginPath(); c.pose.foot.forEach((p, i) => { const s = W2S(p[0], p[1]); i ? ctx.lineTo(s[0], s[1]) : ctx.moveTo(s[0], s[1]); });
       ctx.closePath(); ctx.fill(); ctx.stroke();
     }
-    if (c.pose.pitch > -1.2) {
+    if (sp.pitch > -1.2) {
       ctx.strokeStyle = C.cam; ctx.lineWidth = 2 * lw; ctx.beginPath(); ctx.moveTo(u, v);
-      ctx.lineTo(u + Math.cos(c.pose.yaw) * 18 * lw, v - Math.sin(c.pose.yaw) * 18 * lw); ctx.stroke();
+      ctx.lineTo(u + Math.cos(sp.yaw) * 18 * lw, v - Math.sin(sp.yaw) * 18 * lw); ctx.stroke();
     }
     ctx.fillStyle = C['map-bg']; ctx.beginPath(); ctx.arc(u, v, 8 * lw, 0, Math.PI * 2); ctx.fill();
     ctx.fillStyle = C.cam; ctx.beginPath(); ctx.arc(u, v, 6 * lw, 0, Math.PI * 2); ctx.fill();
     ctx.fillStyle = C['map-label']; ctx.font = mono(600, 12);
-    ctx.fillText(c.name, u + 11 * lw, v + 4 * lw);
+    ctx.fillText(camLabel(c), u + 11 * lw, v + 4 * lw);
     ctx.fillStyle = C['map-faint']; ctx.font = mono(400, 11);
-    ctx.fillText(`h ${c.pose.C[2].toFixed(1)} m`, u + 11 * lw, v + 18 * lw);
+    ctx.fillText(`h ${sp.C[2].toFixed(1)} m`, u + 11 * lw, v + 18 * lw);
   }
   // sight lines, trails, people
   const multi = floorsOf().length > 1;
@@ -886,7 +1073,7 @@ function draw(now) {
       ctx.strokeStyle = C['person-ring']; ctx.globalAlpha = 0.8; ctx.setLineDash([4 * lw, 4 * lw]); ctx.lineWidth = 1.5 * lw;
       ctx.beginPath(); ctx.arc(u, v, Math.max(10 * lw, (t.unc || 0.5) * view.k), 0, Math.PI * 2); ctx.stroke(); ctx.setLineDash([]);
       ctx.beginPath(); ctx.arc(u, v, 6 * lw, 0, Math.PI * 2); ctx.stroke(); ctx.globalAlpha = 1;
-      ctx.fillStyle = C['map-faint']; ctx.fillText(`T${t.id} · last seen ${(t.stale / 1000).toFixed(0)}s${ftag}`, u + 11 * lw, v - 9 * lw);
+      ctx.fillStyle = C['map-faint']; ctx.fillText(`Person ${t.id} · last seen ${(t.stale / 1000).toFixed(0)}s${ftag}`, u + 11 * lw, v - 9 * lw);
       return;
     }
     const pulse = 0.5 + 0.5 * Math.sin(now / 200);
@@ -894,7 +1081,9 @@ function draw(now) {
     ctx.strokeStyle = C.person; ctx.lineWidth = 2 * lw; ctx.beginPath(); ctx.moveTo(u, v); ctx.lineTo(u + t.vx * view.k, v - t.vy * view.k); ctx.stroke();
     ctx.fillStyle = C.person; ctx.strokeStyle = C['person-ring']; ctx.lineWidth = 1.5 * lw;
     ctx.beginPath(); ctx.arc(u, v, 6 * lw, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-    ctx.fillStyle = C['map-label']; ctx.fillText((t.self ? `T${t.id} · ${(w.cams.find(c => c.id === t.self) || {}).name || 'team'}` : `T${t.id}`) + ftag, u + 11 * lw, v - 9 * lw);
+    ctx.fillStyle = C['map-label'];
+    const pLbl = (t.self ? `Person ${t.id} · ${camLabel(t.self)}` : `Person ${t.id}`) + ftag;
+    ctx.fillText(pLbl, u + 11 * lw, t.self ? v + 32 * lw : v - 9 * lw);
   }
 }
 requestAnimationFrame(draw);

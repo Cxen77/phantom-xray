@@ -2,6 +2,7 @@
 // Starts the real hub (server.js) against a fake detection worker and checks the camera -> detector ->
 // fusion -> world path, latency stats, shape versioning and the coasting track life cycle.
 'use strict';
+const fs = require('fs');
 const http = require('http');
 const path = require('path');
 const { spawn } = require('child_process');
@@ -91,8 +92,11 @@ async function integration() {
     });
   });
   await new Promise(r => fake.listen(GPU_PORT, '127.0.0.1', r));
+  const layoutLivePath = path.join(__dirname, '..', 'data', 'layout-live.json');
+  const hadLayoutLive = fs.existsSync(layoutLivePath);
+  const prevLayoutLive = hadLayoutLive ? fs.readFileSync(layoutLivePath) : null;
   const hub = spawn(process.execPath, [path.join(__dirname, '..', 'server.js')], {
-    env: { ...process.env, HTTP_PORT: String(HTTP_PORT), HTTPS_PORT: String(HTTPS_PORT), EYE_GPU_PORT: String(GPU_PORT), EYE_NGROK: '0' }, stdio: 'ignore' });
+    env: { ...process.env, HTTP_PORT: String(HTTP_PORT), HTTPS_PORT: String(HTTPS_PORT), EYE_GPU_PORT: String(GPU_PORT), EYE_NGROK: '0', EYE_LOG: '0' }, stdio: 'ignore' });
   try {
     let up = false;
     for (let i = 0; i < 50 && !up; i++) { await sleep(100); up = await fetch(`http://127.0.0.1:${HTTP_PORT}/api/info`).then(r => r.ok).catch(() => false); }
@@ -155,6 +159,14 @@ async function integration() {
     const badTok = await fetch(`http://127.0.0.1:${HTTP_PORT}/api/stats?k=wrongtoken123`, far).then(r => r.status);
     const farInfo = await fetch(`http://127.0.0.1:${HTTP_PORT}/api/info`, far).then(r => r.json());
     ok(info.token && noTok === 403 && badTok === 403 && withTok === 200 && !farInfo.token, `join token is required from outside (${noTok}/${badTok}/${withTok}) and never handed out`);
+    // latest camera JPEG relay (/api/frame): gated by join token and returns the uploaded JPEG frame
+    const frDeny = await fetch(`http://127.0.0.1:${HTTP_PORT}/api/frame?id=camT`, far).then(r => r.status);
+    const frOk = await fetch(`http://127.0.0.1:${HTTP_PORT}/api/frame?id=camT&k=${info.token}`, far);
+    const frBytes = Buffer.from(await frOk.arrayBuffer());
+    ok(frDeny === 403 && frOk.status === 200 && frBytes.length === 5000, `live frame relay enforces token and returns latest frame (${frDeny}/${frOk.status}, ${frBytes.length} B)`);
+    const logDeny = await fetch(`http://127.0.0.1:${HTTP_PORT}/api/logs`, far).then(r => r.status);
+    const logOk = await fetch(`http://127.0.0.1:${HTTP_PORT}/api/logs?k=${info.token}&n=50`, far).then(r => r.json());
+    ok(logDeny === 403 && Array.isArray(logOk.entries) && logOk.entries.length >= 2, `diagnostic log API enforces token and captures events (${logOk.entries && logOk.entries.length} entries)`);
     const health = await fetch(`http://127.0.0.1:${HTTP_PORT}/health`).then(r => r.json());
     ok(health.ok && health.cameras === 2 && health.tracks >= 1, `health page reports the hub state (${health.cameras} cameras, ${health.tracks} tracks)`);
     // junk and oversized input does not break the hub
@@ -191,9 +203,28 @@ async function integration() {
     cam.send(JSON.stringify({ type: 'survey', action: 'clear' })); await sleep(60);
     ok(!surveyCalls.some(c => c.path === '/survey/clear'), 'cameras cannot clear the survey map (dashboard only)');
     ar.close();
-    cam.close(); viewer.close();
+    cam.close();
+    // clear survey map as dashboard, then verify first AR phone still receives ar-auto-origin even with floor points present
+    viewer.msgs.length = 0;
+    viewer.send(JSON.stringify({ type: 'survey', action: 'clear' }));
+    let cleared = false;
+    for (let i = 0; i < 30 && !cleared; i++) {
+      await sleep(20);
+      cleared = viewer.msgs.some(m => m.type === 'survey-status' && !m.built);
+    }
+    viewer.send(JSON.stringify({ type: 'layout', layout: { points: [{ name: 'A', x: 0, y: 0 }, { name: 'B', x: 2, y: 0 }], walls: [], markers: [], floors: [{ name: 'Ground', z: 0 }] } }));
+    await sleep(50);
+    const arFirst = await open('arFirst', 'camera');
+    arFirst.send(JSON.stringify({ type: 'pose', ar: true, worn: true, anchor: false, pose: null }));
+    let autoMsg = null;
+    for (let i = 0; i < 30 && !autoMsg; i++) { await sleep(20); autoMsg = arFirst.msgs.find(m => m.type === 'ar-auto-origin'); }
+    ok(!!autoMsg, 'first AR phone receives ar-auto-origin even when default floor points exist');
+    arFirst.close();
+    viewer.close();
   } finally {
     hub.kill(); fake.close();
+    if (hadLayoutLive) fs.writeFileSync(layoutLivePath, prevLayoutLive);
+    else try { fs.unlinkSync(layoutLivePath); } catch (e) {}
   }
 }
 

@@ -8,9 +8,10 @@
  *
  * Frames from the AR camera are copied to a small canvas for the person detector + marker detector.
  */
-(function () {
+(function (root) {
   'use strict';
-  const G = window.Geom, M = window.Markers;
+  const G = (typeof window !== 'undefined' && window.Geom) || require('./geom.js');
+  const M = (typeof window !== 'undefined' && window.Markers) || null;
   const S = [[1, 0, 0], [0, 0, -1], [0, 1, 0]]; // EYE axes <- XR axes  (XR: y up, -z forward)
 
   class EyeXR {
@@ -18,7 +19,7 @@
       try { return !!(navigator.xr && await navigator.xr.isSessionSupported('immersive-ar')); } catch (e) { return false; }
     }
 
-    constructor(opts) {
+    constructor(opts = {}) {
       this.overlay = opts.overlay;       // DOM overlay root element
       this.canvas = opts.canvas;         // 2D HUD canvas inside the overlay
       this.onFrame = opts.onFrame;       // (cam|null, info) per XR frame
@@ -30,14 +31,77 @@
       this.marks = {};                   // floor point name -> XR position
       this.hitPos = null;
       this.lastImg = 0; this.lastCap = null; this.lastCam = null; this.lastCamT = 0;
-      this.img = document.createElement('canvas');
-      this.imgCtx = this.img.getContext('2d', { willReadFrequently: true });
+      this.hasDepth = false; this.hasPlanes = false; this.hasAnchors = false;
+      this.turnRate = 0; this._lastFrameT = 0;
+      this._vioBias = [0, 0, 0]; this._rawPrev = null; this._holdUntil = 0;
+      this._imuLinEma = 0.5; this._imuGyroEma = 0; this._lastImuT = 0; this._gravPrev = null;
+      this._bgStatic = false; this._bgStaticT = 0; this.vioFixes = 0;
+      this.img = typeof document !== 'undefined' ? document.createElement('canvas') : null;
+      this.imgCtx = this.img ? this.img.getContext('2d', { willReadFrequently: true }) : null;
+    }
+
+    setBgStatic(flag, now = (typeof performance !== 'undefined' ? performance.now() : Date.now())) {
+      this._bgStatic = !!flag;
+      this._bgStaticT = flag ? now : 0;
+    }
+
+    _bindImu() {
+      if (typeof window === 'undefined' || this._onMotion) return;
+      this._onMotion = (ev) => {
+        const now = (typeof performance !== 'undefined' ? performance.now() : Date.now());
+        this._lastImuT = now;
+        const a = ev.acceleration;
+        let lin = NaN;
+        if (a && isFinite(a.x) && isFinite(a.y) && isFinite(a.z)) {
+          lin = Math.hypot(a.x, a.y, a.z);
+        } else if (ev.accelerationIncludingGravity && isFinite(ev.accelerationIncludingGravity.x)) {
+          const g = ev.accelerationIncludingGravity;
+          if (this._gravPrev) lin = Math.hypot(g.x - this._gravPrev[0], g.y - this._gravPrev[1], g.z - this._gravPrev[2]) * 1.4;
+          this._gravPrev = [g.x, g.y, g.z];
+        }
+        if (isFinite(lin)) this._imuLinEma = 0.72 * this._imuLinEma + 0.28 * lin;
+        const r = ev.rotationRate;
+        if (r && isFinite(r.alpha)) {
+          const gr = Math.hypot(r.alpha || 0, r.beta || 0, r.gamma || 0);
+          this._imuGyroEma = 0.70 * this._imuGyroEma + 0.30 * gr;
+        }
+      };
+      window.addEventListener('devicemotion', this._onMotion);
+    }
+
+    _unbindImu() {
+      if (typeof window !== 'undefined' && this._onMotion) {
+        window.removeEventListener('devicemotion', this._onMotion);
+        this._onMotion = null;
+      }
+    }
+
+    _imuStill(now) {
+      return this._lastImuT > 0 && (now - this._lastImuT) < 600 && this._imuLinEma < 0.28 && this._imuGyroEma < 7.0;
+    }
+
+    _imuWalk(now) {
+      return this._lastImuT > 0 && (now - this._lastImuT) < 600 && this._imuLinEma > 0.60;
     }
 
     async start() {
-      const session = await navigator.xr.requestSession('immersive-ar', {
-        requiredFeatures: ['local'], optionalFeatures: ['dom-overlay', 'hit-test', 'camera-access', 'local-floor'],
-        domOverlay: { root: this.overlay } });
+      const baseOpts = {
+        requiredFeatures: ['local'],
+        optionalFeatures: ['dom-overlay', 'hit-test', 'camera-access', 'local-floor'],
+        domOverlay: { root: this.overlay },
+      };
+      let session = null;
+      const tiers = [
+        { ...baseOpts, optionalFeatures: [...baseOpts.optionalFeatures, 'depth-sensing', 'plane-detection', 'anchors'],
+          depthSensing: { usagePreference: ['cpu-optimized'], dataFormatPreference: ['luminance-alpha', 'float32'] } },
+        { ...baseOpts, optionalFeatures: [...baseOpts.optionalFeatures, 'depth-sensing'],
+          depthSensing: { usagePreference: ['cpu-optimized'], dataFormatPreference: ['luminance-alpha', 'float32'] } },
+        baseOpts,
+      ];
+      for (const opt of tiers) {
+        try { session = await navigator.xr.requestSession('immersive-ar', opt); break; } catch (e) {}
+      }
+      if (!session) throw new Error('immersive-ar session unavailable');
       this.session = session;
       const glc = document.createElement('canvas');
       const gl = this.gl = glc.getContext('webgl2', { xrCompatible: true, alpha: true }) || glc.getContext('webgl', { xrCompatible: true, alpha: true });
@@ -48,16 +112,22 @@
         .catch(() => { this.hasLocalFloor = false; return session.requestReferenceSpace('local'); });
       this.lastCxY = 0; this.autoFloor = null;
       try { this.viewer = await session.requestReferenceSpace('viewer'); this.hitSrc = await session.requestHitTestSource({ space: this.viewer }); } catch (e) { this.hitSrc = null; }
-      this.cameraAccess = !!(session.enabledFeatures && session.enabledFeatures.includes('camera-access'));
+      const en = session.enabledFeatures || [];
+      this.cameraAccess = !!en.includes('camera-access');
+      this.hasDepth = !!en.includes('depth-sensing');
+      this.hasPlanes = !!en.includes('plane-detection');
+      this.hasAnchors = !!en.includes('anchors');
+      this._roomAnchor = null; this._anchorWait = false;
+      this._bindImu();
       this._initBlit();
-      session.addEventListener('end', () => { this.session = null; this.onEnd && this.onEnd(); });
+      session.addEventListener('end', () => { this._unbindImu(); this.session = null; this.onEnd && this.onEnd(); });
       // ARCore re-based its map (tracking was lost and found again): our alignment to the shared map is void
       // unless the browser tells us exactly how the frame moved.
       this.ref.addEventListener('reset', (ev) => this._onReset(ev));
       session.requestAnimationFrame((t, f) => this._frame(t, f));
       return session;
     }
-    end() { if (this.session) this.session.end(); }
+    end() { this._unbindImu(); if (this.session) this.session.end(); }
 
     /** Estimated Z offset mapping XR Y to floor = 0. Trust local-floor first; fall back to floor hit-test or hand height. */
     floorOffset() {
@@ -105,7 +175,7 @@
       } else if (this.align && this.alignSource !== 'auto-origin') {
         this.align = null; this.alignSource = null;     // unknown jump: re-align (marker / mutual sighting) rather than be wrong
       }
-      this.alignObs = []; this.lastCam = null;
+      this.alignObs = []; this.lastCam = null; this._stab = null; this._vioBias = [0, 0, 0]; this._rawPrev = null;
       this.onReset && this.onReset(!!this.align);
     }
 
@@ -215,16 +285,57 @@
         return;
       }
       if (this.hitSrc) { const h = frame.getHitTestResults(this.hitSrc); this.hitPos = h.length ? (() => { const p = h[0].getPose(this.ref).transform.position; return [p.x, p.y, p.z]; })() : null; }
+      // Use ARCore horizontal detectedPlanes to lock room floor height even over low-texture floors
+      if (!this.hasLocalFloor && this.hasPlanes && frame.detectedPlanes) {
+        for (const pl of frame.detectedPlanes) {
+          if (pl.orientation !== 'horizontal') continue;
+          const pp = frame.getPose(pl.planeSpace, this.ref);
+          if (!pp) continue;
+          const dFloor = (this.lastCxY || 1.2) - pp.transform.position.y;
+          if (dFloor >= 0.65 && dFloor <= 2.2) {
+            this.autoFloor = this.autoFloor == null ? pp.transform.position.y : this.autoFloor + 0.08 * (pp.transform.position.y - this.autoFloor);
+          }
+        }
+      }
+      // Plant one persistent spatial anchor near the user's starting viewpoint so ARCore keeps local geometry anchored
+      if (this.hasAnchors && !this._roomAnchor && !this._anchorWait && !pose.emulatedPosition && frame.createAnchor && typeof XRRigidTransform !== 'undefined') {
+        this._anchorWait = true;
+        const p0 = pose.views[0].transform.position;
+        this._anchorOrigin = [p0.x, p0.y, p0.z];
+        frame.createAnchor(new XRRigidTransform({ x: p0.x, y: p0.y, z: p0.z }), this.ref)
+          .then(a => { this._roomAnchor = a; })
+          .catch(() => {})
+          .finally(() => { this._anchorWait = false; });
+      }
       const view = pose.views[0];
       const W = this.canvas.width, H = this.canvas.height;
-      // XR camera: rotation cam(cv) <- XR, centre in XR
+      // XR camera: rotation cam(cv) <- XR, centre in XR (with ZUPT + RD-VIO rotation-drift + GPS-denied runaway guards)
       const m = view.transform.matrix;
       const Rxv = [[m[0], m[4], m[8]], [m[1], m[5], m[9]], [m[2], m[6], m[10]]]; // XR <- view
       const D0 = [[1, 0, 0], [0, -1, 0], [0, 0, -1]];
-      const Rcx = G.mat3Mul(D0, G.mat3T(Rxv));
-      const p = view.transform.position, Cx = [p.x, p.y, p.z];
-      this.lastCxY = p.y;
-      if (this.hitPos && !this.hasLocalFloor && this.hitPos[1] < this.lastCxY - 0.5) this.autoFloor = this.hitPos[1];
+      let Rcx = G.mat3Mul(D0, G.mat3T(Rxv));
+      const p = view.transform.position;
+      let Cx = [p.x, p.y, p.z];
+      // If ARCore shifted its origin silently relative to our persistent physical anchor, subtract that shift cleanly
+      if (this._roomAnchor && this._anchorOrigin) {
+        try {
+          const ap = frame.getPose(this._roomAnchor.anchorSpace, this.ref);
+          if (ap && !ap.emulatedPosition) {
+            const q = ap.transform.position;
+            const dx = q.x - this._anchorOrigin[0], dy = q.y - this._anchorOrigin[1], dz = q.z - this._anchorOrigin[2];
+            if (Math.hypot(dx, dy, dz) < 5.0) { Cx[0] -= dx; Cx[1] -= dy; Cx[2] -= dz; }
+          }
+        } catch (e) {}
+      }
+      const st = this._stabilize(Rcx, Cx, t, !!pose.emulatedPosition);
+      Rcx = st.R; Cx = st.C;
+      this.lastCxY = Cx[1];
+      if (this.hitPos && !this.hasLocalFloor) {
+        const dFloor = this.lastCxY - this.hitPos[1];
+        if (dFloor >= 0.65 && dFloor <= 2.2) {
+          this.autoFloor = this.autoFloor == null ? this.hitPos[1] : this.autoFloor + 0.05 * (this.hitPos[1] - this.autoFloor);
+        }
+      }
       if (this.alignSource === 'auto-origin' && this.align) this.align.b[2] = this.floorOffset();
       const P = view.projectionMatrix;
       const K = { f: P[0] * W / 2, fy: P[5] * H / 2, cx: (1 - P[8]) * W / 2, cy: (1 + P[9]) * H / 2, W, H };
@@ -238,13 +349,15 @@
         cam.reprojErr = this.align.err || 0;
         this.lastCam = cam; this.lastCamT = t;
       }
-      // camera image -> compact canvas for detectors (skip GPU readback if detector is still busy)
-      if (this.cameraAccess && this.binding && view.camera && t - this.lastImg > 130 && this.canGrabImage()) {
+      const vioHealthy = !pose.emulatedPosition && t > this._holdUntil;
+      // camera image -> compact canvas for detectors (paused when VIO lost tracking or recovering from a spike)
+      if (vioHealthy && this.cameraAccess && this.binding && view.camera && t - this.lastImg > 130 && this.canGrabImage()) {
         this.lastImg = t;
         try {
           const tex = this.binding.getCameraImage(view.camera);
           this._blit(tex, view.camera.width, view.camera.height);
-          const captured = { cam, K, Rcx, Cx, W, H };
+          const depth = this._sampleDepth(frame, view);
+          const captured = { cam, K, Rcx, Cx, W, H, depth, turnRate: this.turnRate };
           this.onImage && this.onImage(this.img, captured);
           // marker-based alignment (automatic)
           const L = this.getLayout();
@@ -252,7 +365,101 @@
         } catch (e) { console.warn('camera image', e); }
       }
       gl.bindFramebuffer(gl.FRAMEBUFFER, layer.framebuffer);
-      this.onFrame(cam, { tracking: !pose.emulatedPosition, emulated: pose.emulatedPosition, hit: this.hitPos, K, aligned: !!this.align, cameraAccess: this.cameraAccess });
+      this.onFrame(cam, { tracking: !pose.emulatedPosition, emulated: pose.emulatedPosition, recovering: t <= this._holdUntil, vioFixes: this.vioFixes, hit: this.hitPos, K, aligned: !!this.align, cameraAccess: this.cameraAccess });
+    }
+
+    _sampleDepth(frame, view) {
+      if (!this.hasDepth || !frame.getDepthInformation) return null;
+      try {
+        const di = frame.getDepthInformation(view);
+        if (!di || !di.getDepthInMeters) return null;
+        const gw = 32, gh = 24, data = new Float32Array(gw * gh);
+        for (let j = 0; j < gh; j++) {
+          const vy = (j + 0.5) / gh;
+          for (let i = 0; i < gw; i++) {
+            const vx = (i + 0.5) / gw;
+            const d = di.getDepthInMeters(vx, vy);
+            data[j * gw + i] = (isFinite(d) && d > 0.2 && d < 20) ? d : 0;
+          }
+        }
+        return { gw, gh, data };
+      } catch (e) { return null; }
+    }
+
+    /** Hardware depth in metres at normalized image coords [0..1, 0..1], sampling a small patch median-low to ignore background. */
+    static sampleDepthBox(depth, u0, v0, u1, v1) {
+      if (!depth || !depth.data) return null;
+      const { gw, gh, data } = depth;
+      const c0 = Math.max(0, Math.floor(u0 * gw)), c1 = Math.min(gw - 1, Math.floor(u1 * gw));
+      const r0 = Math.max(0, Math.floor(v0 * gh)), r1 = Math.min(gh - 1, Math.floor(v1 * gh));
+      const vals = [];
+      for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) {
+        const v = data[r * gw + c];
+        if (v > 0.35 && v < 14) vals.push(v);
+      }
+      if (vals.length < 2) return null;
+      vals.sort((a, b) => a - b);
+      return vals[Math.floor(vals.length * 0.35)]; // 35th percentile rejects far wall behind shoulders/torso
+    }
+
+    _stabilize(R, rawC, t, emulated = false) {
+      const dt = Math.max(0.008, Math.min(0.25, (t - (this._lastFrameT || t)) / 1000 || 0.033));
+      this._lastFrameT = t;
+      if (!this._stab) {
+        this._stab = { R: R.map(r => r.slice()), C: rawC.slice() };
+        this._rawPrev = rawC.slice();
+        this._vioBias = [0, 0, 0];
+        this.turnRate = 0;
+        return { R: this._stab.R, C: this._stab.C.slice() };
+      }
+      const s = this._stab;
+      const dDot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+      const rCos = Math.max(-1, Math.min(1, Math.min(dDot(R[0], s.R[0]), dDot(R[2], s.R[2]))));
+      const degStep = Math.acos(rCos) * 180 / Math.PI;
+      const instTurn = degStep / dt;
+      this.turnRate = 0.7 * this.turnRate + 0.3 * instTurn;
+
+      const dRaw = [rawC[0] - this._rawPrev[0], rawC[1] - this._rawPrev[1], rawC[2] - this._rawPrev[2]];
+      this._rawPrev = rawC.slice();
+      const C = [rawC[0] - this._vioBias[0], rawC[1] - this._vioBias[1], rawC[2] - this._vioBias[2]];
+      const dc = Math.hypot(C[0] - s.C[0], C[1] - s.C[1], C[2] - s.C[2]);
+      const speed = dc / dt;
+      const imuWalk = this._imuWalk(t);
+      const maxSpeed = imuWalk ? 2.8 : 1.75;
+      const bgStill = this._bgStatic && (t - this._bgStaticT) < 550 && !imuWalk;
+      const zuptStill = this._imuStill(t) || bgStill;
+      // RD-VIO guard: during wrist rotation without walking steps, ARCore often hallucinates lateral/vertical translation
+      const rotDrift = (this.turnRate > 16 || instTurn > 18) && !imuWalk;
+
+      if (emulated) {
+        // 3-DoF fallback during blank-wall loss: freeze translation completely into bias
+        for (let i = 0; i < 3; i++) this._vioBias[i] += dRaw[i];
+      } else if (dc > 0.35 || speed > maxSpeed) {
+        // Featureless VIO runaway or teleport recovery jump: subtract jump into bias cleanly
+        for (let i = 0; i < 3; i++) this._vioBias[i] += dRaw[i];
+        this._holdUntil = t + 280;
+        this.vioFixes += 1;
+      } else if (zuptStill && dc < 0.14) {
+        // Zero-Velocity Update (ZUPT): IMU/visual flow says phone is still -> cancel blank-wall creep
+        for (let i = 0; i < 3; i++) this._vioBias[i] += dRaw[i] * 0.92;
+      } else if (rotDrift && speed > 0.28) {
+        // Absorb 85% of spurious translation generated during pure camera rotation without walking IMU steps
+        for (let i = 0; i < 3; i++) this._vioBias[i] += dRaw[i] * 0.85;
+        this.vioFixes += 1;
+      } else if (!imuWalk && Math.abs(dRaw[1]) / dt > 0.40) {
+        // Phone doesn't teleport vertically (+0.8m up into air) while stationary
+        this._vioBias[1] += dRaw[1] * 0.90;
+      }
+
+      const adjC = [rawC[0] - this._vioBias[0], rawC[1] - this._vioBias[1], rawC[2] - this._vioBias[2]];
+      const adjDc = Math.hypot(adjC[0] - s.C[0], adjC[1] - s.C[1], adjC[2] - s.C[2]);
+      const ap = adjDc < 0.015 ? 0.02 : adjDc < 0.04 ? 0.10 : Math.min(0.85, adjDc / 0.07);
+      // Never lag behind real camera turns: only damp sub-0.5 deg micro-tremor
+      const ar = rCos > 0.99996 ? 0.14 : rCos > 0.9997 ? 0.65 : 0.95;
+      for (let i = 0; i < 3; i++) s.C[i] += ap * (adjC[i] - s.C[i]);
+      const Rmix = [0, 1, 2].map(i => [0, 1, 2].map(j => s.R[i][j] + ar * (R[i][j] - s.R[i][j])));
+      s.R = G.orthonormal(Rmix);
+      return { R: s.R, C: s.C.slice() };
     }
 
     _markerAlign(cap, L) {
@@ -312,5 +519,6 @@
     }
   }
 
-  window.EyeXR = EyeXR;
-})();
+  if (typeof module === 'object' && module.exports) module.exports = EyeXR;
+  else root.EyeXR = EyeXR;
+})(typeof self !== 'undefined' ? self : this);

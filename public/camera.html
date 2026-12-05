@@ -109,6 +109,7 @@
 <div id="toast"></div>
 
 <script src="/js/geom.js"></script>
+<script src="/js/parallax.js"></script>
 <script src="/js/markers.js"></script>
 <script src="/js/hud.js"></script>
 <script src="/js/detector.js"></script>
@@ -127,9 +128,9 @@ const store = {
 };
 const S = {
   name: qs.get('name') || store.get('name', ''), fov: +(qs.get('fov') || store.get('fov', 68)),
-  cls: store.get('cls2', 'person'), minScore: store.get('minScore5', 0.35), outline: store.get('outline', true),
+  cls: store.get('cls2', 'person'), minScore: store.get('minScore6', 0.48), outline: store.get('outline', true),
   mini: store.get('mini', true), grid: store.get('grid', false), showMk: store.get('showMk', true),
-  fixed: store.get('fixed', false), worn: store.get('worn', true),
+  fixed: store.get('fixed', false), worn: store.get('worn2', false),
 };
 const id = eyeStableId('cam');
 $('nameIn').value = S.name || ('CAM-' + id.slice(-3).toUpperCase());
@@ -137,11 +138,13 @@ $('nameIn').value = S.name || ('CAM-' + id.slice(-3).toUpperCase());
 const vid = $('vid'), canvas = $('view'), ctx = canvas.getContext('2d');
 let stream = null, client = null, detector = null, xr = null, mode = 'video';
 let localDets = [], detFps = 0, hits = [], xrCam = null, autocal = null, arOriginPending = false;
+let authDenied = false, authDeniedMsg = '', xrStartT = 0;
 const tracker = new PoseTracker({ fov: S.fov, getLayout: () => client && client.layout });
 tracker.fixed = S.fixed;
 tracker.onFov = (f) => { S.fov = Math.round(f); store.set('fov', S.fov); toast(`Lens measured from the markers: ${S.fov}° (was a guess before)`, 4000); };
 let calib = { active: false, idx: 0, taps: {} };
 let pipCam = null;
+const parallax = new ParallaxTracker();
 
 function toast(msg, ms = 2600) { const t = $('toast'); t.textContent = msg; t.style.display = 'block'; clearTimeout(toast.h); toast.h = setTimeout(() => t.style.display = 'none', ms); }
 const currentCam = () => mode === 'xr' ? xrCam : tracker.current();
@@ -155,6 +158,7 @@ async function common() {
   await tracker.enableIMU(); // must be inside the tap (iOS)
   try { if (navigator.wakeLock) await navigator.wakeLock.request('screen'); } catch (e) {}
   client = new EyeClient({ role: 'camera', id, name: S.name, getStream: () => stream });
+  client.on('open', () => { authDenied = false; authDeniedMsg = ''; sendPose(); });
   client.on('layout', onLayout);
   client.on('world', (w) => {
     for (const t of w.tracks || []) if (!t.coast && isFinite(t.tm) && t.seenBy.some(c => c !== id) && e2eSamples.length < 50) e2eSamples.push(+(w.rx - t.tm).toFixed(1));
@@ -173,7 +177,14 @@ async function common() {
     if (mode === 'video' && vid.readyState >= 2 && relocDue(now))
       requestReloc(vid, vid.videoWidth, vid.videoHeight, { kind: 'video', fov: tracker.fovKnown ? S.fov : undefined, ori: tracker.ori ? { ...tracker.ori } : null });
   }, 1000);
-  client.on('denied', (m) => { client.stopped = true; toast(m.why || 'Not allowed to join', 15000); });
+  client.on('denied', (m) => {
+    client.stopped = true; authDenied = true;
+    authDeniedMsg = (m && m.why) || 'Join token missing or wrong — scan the QR code on the dashboard again';
+    try { if (!qs.get('k')) localStorage.removeItem('eye-k'); } catch (e) {}
+    $('startMsg').innerHTML = `<b style="color:#ff6b6b">${authDeniedMsg}</b>`;
+    $('xrStatus').innerHTML = `<b style="color:#ff6b6b">${authDeniedMsg}</b>`;
+    toast(authDeniedMsg, 20000);
+  });
   client.on('align-correct', (m) => {   // the hub measured a small drift of this device against the shared map
     if (!isFinite(m.dtheta) || !isFinite(m.dx) || !isFinite(m.dy)) return;
     const done = mode === 'xr' ? (xr && xr.applyCorrection(m.dtheta, m.dx, m.dy)) : tracker.applyCorrection(m.dtheta, m.dx, m.dy);
@@ -306,7 +317,7 @@ async function loadLocalFallback() {
 }
 async function initCompute() {
   try {
-    const r = await fetch('/api/info', { cache: 'no-store' });
+    const r = await fetch('/api/info' + (window.eyeToken ? '?k=' + encodeURIComponent(window.eyeToken) : ''), { cache: 'no-store' });
     const info = await r.json();
     if (info.gpu && (info.gpu.status === 'off' || info.gpu.status === 'missing')) { gpuOffline = true; loadLocalFallback(); return; }
     if (info.gpu && info.gpu.ready) { gpuReady = true; gpuDevice = info.gpu.device || ''; toast('⚡ Server GPU YOLO ready' + (gpuDevice ? ' (' + gpuDevice + ')' : ''), 3500); }
@@ -338,7 +349,7 @@ async function detectViaServerOrFallback(source, sw, sh) {
       if (j.device) gpuDevice = j.device;
       if (j.ms) gpuMs = j.ms;
       if (!wasReady && gpuReady) toast('⚡ Server detector active (' + (gpuDevice || 'GPU') + ')', 3000);
-      return { dets: j.dets || [], w: j.w || target.width, h: j.h || target.height, ready: !!j.ready };
+      return { dets: j.dets || [], w: j.w || target.width, h: j.h || target.height, ready: !!j.ready, bgStatic: !!j.bgStatic };
     }
   }
   if (gpuOffline && detector) {
@@ -349,11 +360,68 @@ async function detectViaServerOrFallback(source, sw, sh) {
 }
 
 // ------------------------------------------------------------------ detection -> world -> hub
-function processDetections(dets, cam, sx = 1, sy = sx, capTime) {
+const detSmooth = new Map();
+function stabilizeDet(o, W, H, now) {
+  if (o.tid == null) return o;
+  let st = detSmooth.get(o.tid);
+  const pxScale = 640 / Math.max(1, W, H);
+  if (!st) {
+    st = { bbox: o.bbox.slice(), kp: o.kp ? o.kp.map(k => k.slice()) : null, foot: o.foot ? o.foot.slice() : null,
+      outline: o.outline ? o.outline.map(p => p.slice()) : null, olBox: o.bbox.slice(), olT: now, seen: now };
+    detSmooth.set(o.tid, st);
+    return o;
+  }
+  const shiftPx = Math.max(
+    Math.abs(o.bbox[0] - st.bbox[0]), Math.abs(o.bbox[1] - st.bbox[1]),
+    Math.abs(o.bbox[2] - st.bbox[2]), Math.abs(o.bbox[3] - st.bbox[3])
+  ) * pxScale;
+  const calm = shiftPx < 7;
+  const a = shiftPx < 2 ? 0.06 : calm ? 0.18 : 0.78;
+  for (let i = 0; i < 4; i++) st.bbox[i] += a * (o.bbox[i] - st.bbox[i]);
+  o.bbox = st.bbox.slice();
+  if (o.kp) {
+    if (!st.kp || st.kp.length !== o.kp.length) st.kp = o.kp.map(k => k.slice());
+    else for (let i = 0; i < o.kp.length; i++) {
+      const n = o.kp[i], p = st.kp[i];
+      if (n[2] > 0.22 && p[2] > 0.22) {
+        p[0] += a * (n[0] - p[0]); p[1] += a * (n[1] - p[1]); p[2] = 0.5 * p[2] + 0.5 * n[2];
+      } else if (n[2] > p[2]) {
+        st.kp[i] = n.slice();
+      } else {
+        p[2] *= 0.85;
+      }
+    }
+    o.kp = st.kp.map(k => k.slice());
+  }
+  if (o.foot) {
+    if (!st.foot || o.foot.estimated !== st.foot.estimated) st.foot = Object.assign(o.foot.slice(), o.foot);
+    else { st.foot[0] += a * (o.foot[0] - st.foot[0]); st.foot[1] += a * (o.foot[1] - st.foot[1]); }
+    const f = st.foot.slice();
+    if (o.foot.estimated) { f.estimated = true; f.estTop = o.foot.estTop; f.estH = o.foot.estH; }
+    o.foot = f;
+  }
+  if (o.outline && o.outline.length > 5) {
+    if (!st.outline || !calm || now - st.olT > 1200) {
+      st.outline = o.outline.map(p => p.slice()); st.olBox = o.bbox.slice(); st.olT = now;
+    } else {
+      const sx = o.bbox[2] / Math.max(1, st.olBox[2]), sy = o.bbox[3] / Math.max(1, st.olBox[3]);
+      o.outline = st.outline.map(p => [o.bbox[0] + (p[0] - st.olBox[0]) * sx, o.bbox[1] + (p[1] - st.olBox[1]) * sy]);
+    }
+  } else if (st.outline && now - st.olT < 1000) {
+    const sx = o.bbox[2] / Math.max(1, st.olBox[2]), sy = o.bbox[3] / Math.max(1, st.olBox[3]);
+    o.outline = st.outline.map(p => [o.bbox[0] + (p[0] - st.olBox[0]) * sx, o.bbox[1] + (p[1] - st.olBox[1]) * sy]);
+  }
+  st.seen = now;
+  return o;
+}
+function processDetections(dets, cam, sx = 1, sy = sx, capTime, opts = {}) {
   const W = cam ? cam.K.W : (canvas.width || vid.videoWidth || 640);
   const H = cam ? cam.K.H : (canvas.height || vid.videoHeight || 480);
   const fz = G.floorOf(cam, client && client.layout && client.layout.floors);
   const sc = (p) => [p[0] * sx, p[1] * sy];
+  const nowP = performance.now();
+  const depthGrid = opts.depth || null, turnRate = opts.turnRate || 0;
+  for (const [k, st] of detSmooth) if (nowP - st.seen > 2200) detSmooth.delete(k);
   const out = dets.map(d => {
     const f = d.foot ? sc(d.foot) : null;
     if (f && d.foot && (d.foot.estimated || d.footEst)) {
@@ -361,13 +429,23 @@ function processDetections(dets, cam, sx = 1, sy = sx, capTime) {
       f.estTop = (d.foot.estimated ? d.foot.estTop : d.estTop) * sy;
       f.estH = (d.foot.estimated ? d.foot.estH : d.estH) * sy;
     }
-    const o = { ...d, bbox: [d.bbox[0] * sx, d.bbox[1] * sy, d.bbox[2] * sx, d.bbox[3] * sy],
+    const o = stabilizeDet({ ...d, bbox: [d.bbox[0] * sx, d.bbox[1] * sy, d.bbox[2] * sx, d.bbox[3] * sy],
       kp: d.kp ? d.kp.map(k => [k[0] * sx, k[1] * sy, k[2]]) : null,
-      outline: d.outline ? d.outline.map(sc) : null, foot: f, world: null, worldBox: null };
+      outline: d.outline ? d.outline.map(sc) : null, foot: f, world: null, worldBox: null }, W, H, nowP);
     const truncated = o.bbox[1] + o.bbox[3] > H * 0.985 && !o.foot && !(o.kp && o.kp.length >= 17);
-    if (cam && cam.R && !truncated) {
+    if (cam && cam.R && !truncated && !o.weak && o.score >= S.minScore && turnRate <= 48) {
       o.worldBox = (o.foot && o.foot.estimated) ? [o.bbox[0], o.foot.estTop, o.bbox[2], o.foot.estH] : o.bbox;
-      o.world = G.bboxToWorld(G.onFloor(cam, fz), o.worldBox, o.foot, { kp: o.kp });   // people stand on this camera's floor
+      let hwDepth = null;
+      if (depthGrid && o.cls === 'person') {
+        const [bx, by, bw, bh] = o.worldBox;
+        hwDepth = EyeXR.sampleDepthBox(depthGrid, (bx + bw * 0.25) / W, (by + bh * 0.22) / H, (bx + bw * 0.75) / W, (by + bh * 0.55) / H);
+      }
+      let w = G.bboxToWorld(G.onFloor(cam, fz), o.worldBox, o.foot, { kp: o.kp, hwDepth, aiDepth: d.depth, turnRate });   // people stand on this camera's floor
+      if (w && o.cls === 'person' && o.tid != null && mode === 'xr') {
+        w = parallax.refine(o.tid, G.onFloor(cam, fz), w, nowP);
+      }
+      const badCloth = o.cls === 'person' && !o.kp && w && (w.h < 0.75 || w.h > 2.4);
+      if (w && !badCloth && !(w.dist > 14 && (w.sigR || 0) > 1.8)) o.world = w;
     }
     return o;
   });
@@ -382,7 +460,8 @@ function processDetections(dets, cam, sx = 1, sy = sx, capTime) {
     lastLat = null;
     client.send({ type: 'dets', t: Math.round(capTime || client.serverNow()), fps: +detFps.toFixed(1), lat, preview, cam: G.wireCam(cam), items: out.filter(d => d.world && d.world.dist < 45).map(d => {
       const sh = EyeDetector.normShape(d, d.worldBox || d.bbox);
-      return { cls: d.cls, score: +d.score.toFixed(2), tid: d.tid, app: d.app, emb: d.emb, x: +d.world.x.toFixed(3), y: +d.world.y.toFixed(3), h: +d.world.h.toFixed(2), w: +d.world.w.toFixed(2),
+      return { cls: d.cls, score: +d.score.toFixed(2), tid: d.tid, app: d.app, emb: d.emb, depth: d.depth != null ? d.depth : undefined, ego: d.world.egoMode,
+        x: +d.world.x.toFixed(3), y: +d.world.y.toFixed(3), h: +d.world.h.toFixed(2), w: +d.world.w.toFixed(2),
         dist: +d.world.dist.toFixed(2), ux: d.world.ux != null ? +d.world.ux.toFixed(3) : undefined, uy: d.world.uy != null ? +d.world.uy.toFixed(3) : undefined,
         sigR: d.world.sigR != null ? +d.world.sigR.toFixed(2) : undefined, sigT: d.world.sigT != null ? +d.world.sigT.toFixed(2) : undefined,
         kp: sh.kp, ol: sh.ol, kpi: G.wireKp(d.kp, W, H), z: fz || undefined };
@@ -533,6 +612,22 @@ function statusLine(cam, trackText) {
   return `${client && client.connected ? '●' : '○'} ${S.name} · ${cams} cams · ${tracks} people${hidden ? ` · <b>${hidden} x-ray</b>` : ''}<br>` +
     `${cam ? trackText + ` · (${cam.C[0].toFixed(1)}, ${cam.C[1].toFixed(1)}) h${cam.C[2].toFixed(2)}m` : '<b>' + trackText + '</b>'} · ${gpuTag} ${detFps.toFixed(1)}fps`;
 }
+function drawHudBanner(c2d, W, H, lw, border, title, sub) {
+  c2d.save();
+  c2d.font = `700 ${Math.round(lw * 7)}px ui-monospace, Menlo, monospace`;
+  const w1 = c2d.measureText(title).width;
+  c2d.font = `600 ${Math.round(lw * 5.2)}px ui-monospace, Menlo, monospace`;
+  const w = Math.min(W - lw * 8, Math.max(w1, c2d.measureText(sub || '').width) + lw * 12), h = lw * 26;
+  const x = (W - w) / 2, y = H * 0.42;
+  c2d.fillStyle = 'rgba(0,0,0,0.78)'; c2d.fillRect(x, y, w, h);
+  c2d.strokeStyle = border; c2d.lineWidth = lw; c2d.strokeRect(x, y, w, h);
+  c2d.textAlign = 'center'; c2d.textBaseline = 'middle';
+  c2d.font = `700 ${Math.round(lw * 6.8)}px ui-monospace, Menlo, monospace`;
+  c2d.fillStyle = border; c2d.fillText(title, W / 2, y + h * 0.34, w - lw * 6);
+  c2d.font = `600 ${Math.round(lw * 5.2)}px ui-monospace, Menlo, monospace`;
+  c2d.fillStyle = '#ddd'; c2d.fillText(sub || '', W / 2, y + h * 0.70, w - lw * 6);
+  c2d.restore();
+}
 function render(now) {
   if (mode !== 'video') return;
   requestAnimationFrame(render);
@@ -555,9 +650,11 @@ function render(now) {
     HUD.drawLocal(ctx, localDets, lw, now);
     hits = HUD.drawGhosts(ctx, cam, world, id, lw, now, localDets, { floorZ: G.floorOf(cam, client && client.layout && client.layout.floors) });
     if (S.mini && cam) HUD.drawMinimap(ctx, cam, world, layout, id, W - Math.min(W, H) * 0.34 - lw * 6, H - Math.min(W, H) * 0.34 - lw * 6, Math.min(W, H) * 0.34, lw);
-    if (!cam) HUD.notLocalized(ctx, world, id, W, H, lw);
+    if (authDenied) drawHudBanner(ctx, W, H, lw, '#FF4D5E', 'JOIN TOKEN MISSING OR WRONG', authDeniedMsg);
+    else if (!cam) HUD.notLocalized(ctx, world, id, W, H, lw);
   }
-  $('status').innerHTML = statusLine(cam, (autocal && autocal.status() && (autocal.active || tracker.source === 'auto')) ? autocal.status() : tracker.status());
+  $('status').innerHTML = authDenied ? `<b style="color:#ff6b6b">${authDeniedMsg}</b>`
+    : statusLine(cam, (autocal && autocal.status() && (autocal.active || tracker.source === 'auto')) ? autocal.status() : tracker.status());
 }
 
 function drawGrid(c2d, cam, lw, layout) {
@@ -594,7 +691,7 @@ const xc = $('xrCanvas'), xctx = xc.getContext('2d');
 let xrMarkIdx = 0, xrDetBusy = false, xrLastDet = performance.now(), xrBgBuf = [], xrLastBgSend = 0;
 async function startXR() {
   $('start').style.display = 'none'; $('xrRoot').style.display = 'block'; $('bar').style.display = 'none'; canvas.style.display = 'none';
-  mode = 'xr';
+  mode = 'xr'; xrStartT = performance.now(); parallax.clear(); sendPose();
   const dpr = Math.min(2, window.devicePixelRatio || 1);
   const fit = () => { xc.width = Math.round(innerWidth * dpr); xc.height = Math.round(innerHeight * dpr); };
   fit(); addEventListener('resize', fit);
@@ -625,12 +722,14 @@ async function startXR() {
       xrDetBusy = true;
       const tCapX = client.serverNow();
       const camAtCap = cap.cam, capW = cap.W, capH = cap.H, camL = xr.localCam(cap);
+      const capDepth = cap.depth || null, capTurn = cap.turnRate || 0;
       detectViaServerOrFallback(img, img.width, img.height).then(res => {
         if (!res || !res.ready) return;
+        if (xr && xr.setBgStatic) xr.setBgStatic(!!res.bgStatic);
         const dets = res.dets;
         const now = performance.now(); detFps = detFps * 0.8 + 0.2 * (1000 / Math.max(1, now - xrLastDet)); xrLastDet = now;
         const sx = capW / res.w, sy = capH / res.h;
-        localDets = processDetections(dets, camAtCap || { K: cap.K }, sx, sy, tCapX);
+        localDets = processDetections(dets, camAtCap || { K: cap.K }, sx, sy, tCapX, { depth: capDepth, turnRate: capTurn });
         const needLocalPts = (autocal && autocal.active) || !xr.align;
         if (needLocalPts) {
           const pts = dets.filter(d => d.cls === 'person').map(d => {
@@ -639,7 +738,7 @@ async function startXR() {
             const kpScaled = d.kp ? d.kp.map(k => [k[0] * sx, k[1] * sy, k[2]]) : null;
             const fEst = !!(d.foot && (d.foot.estimated || d.footEst));
             const wb = fEst ? [bx[0], (d.foot.estimated ? d.foot.estTop : d.estTop) * sy, bx[2], (d.foot.estimated ? d.foot.estH : d.estH) * sy] : bx;
-            const w = G.bboxToWorld(camL, wb, ft, { kp: kpScaled });
+            const w = G.bboxToWorld(camL, wb, ft, { kp: kpScaled, aiDepth: d.depth });
             return w && isFinite(w.x) && w.dist < 12 && (w.sigR || 0) < 1.2 ? [w.x, w.y] : null;
           });
           if (autocal && autocal.active) {
@@ -656,8 +755,15 @@ async function startXR() {
       }).catch(() => {}).finally(() => xrDetBusy = false);
     } });
   xr.onEnd = () => location.reload();
-  xr.onReset = (kept) => { toast(kept ? 'AR map re-based — alignment kept.' : 'AR tracking restarted — re-aligning to the shared map…', 4000); sendPose(); };
-  try { await xr.start(); if (arOriginPending && xr.setAutoOrigin()) { arOriginPending = false; sendPose(); } toast(xr.cameraAccess ? 'AR tracking on. Hold 2nd phone beside origin or look at same person for 3s to align.' : 'AR tracking on (no camera access on this phone: detection off, ghosts only). Tap Align.', 6000); }
+  xr.onReset = (kept) => { if (!kept) parallax.clear(); toast(kept ? 'AR map re-based — alignment kept.' : 'AR tracking restarted — re-aligning to the shared map…', 4000); sendPose(); };
+  try {
+    await xr.start();
+    if (arOriginPending && xr.setAutoOrigin()) { arOriginPending = false; }
+    sendPose();
+    if (authDenied) toast(authDeniedMsg, 15000);
+    else if (xr.alignSource === 'auto-origin') toast('AR active — this phone is (0, 0) on the 3D map. Other AR phones auto-align when they see the same person.', 5000);
+    else toast(xr.cameraAccess ? 'AR tracking on. Hold 2nd phone beside origin or look at same person for 3s to align.' : 'AR tracking on (no camera access on this phone: detection off, ghosts only). Tap Align.', 6000);
+  }
   catch (e) { toast('AR failed: ' + e.message, 6000); setTimeout(() => location.reload(), 2500); }
 }
 function drawXR(cam, info) {
@@ -668,18 +774,25 @@ function drawXR(cam, info) {
   const layout = client ? client.layout : null;
   if (cam && S.grid) drawGrid(xctx, cam, lw, layout);
   HUD.tagLocal(localDets, world); HUD.drawLocal(xctx, localDets, lw, now);
-  if (cam) {
+  if (authDenied) {
+    drawHudBanner(xctx, W, H, lw, '#FF4D5E', 'JOIN TOKEN MISSING OR WRONG', authDeniedMsg);
+  } else if (cam) {
     hits = HUD.drawGhosts(xctx, cam, world, id, lw, now, localDets, { floorZ: G.floorOf(cam, client && client.layout && client.layout.floors) });
     if (S.mini) HUD.drawMinimap(xctx, cam, world, layout, id, W - Math.min(W, H) * 0.34 - lw * 6, H - Math.min(W, H) * 0.34 - lw * 6, Math.min(W, H) * 0.34, lw);
+  } else if (xr && xr.align) {
+    drawHudBanner(xctx, W, H, lw, HUD.YEL, `AR ALIGNED (${xr.alignSource}) · STARTING TRACKING`, 'Move the phone slightly toward a textured floor or wall');
+  } else if (now - xrStartT < 3000) {
+    drawHudBanner(xctx, W, H, lw, HUD.YEL, 'CONNECTING & PLACING PHONE ON MAP…', 'First AR phone auto-places at (0, 0); hold steady or aim at floor');
   } else HUD.notLocalized(xctx, world, id, W, H, lw);
   const hasPts = !!(layout && layout.points && layout.points.length);
   $('reticle').style.display = ($('xrMark').style.display === 'block' && hasPts) ? 'block' : 'none';
   $('reticle').style.borderColor = info.hit ? 'var(--yel)' : '#f55';
-  const t = (!info.tracking && info.recovering) ? 'AR holding pose (move slowly / show floor or wall)'
+  const t = authDenied ? authDeniedMsg
+    : (!info.tracking && info.recovering) ? 'AR holding pose (move slowly / show floor or wall)'
     : !info.tracking ? 'AR: tracking lost (aim at textured wall or floor)'
     : !info.aligned ? 'AR · auto-aligning (look at same person, or tap Align)'
-    : 'AR 6-DoF · aligned by ' + xr.alignSource + (driftFixes ? ` · ${driftFixes} drift fixes` : '') + (surveyOn ? ` · <b>survey ${surveyFrames} key images</b>` : '');
-  $('xrStatus').innerHTML = statusLine(cam, t);
+    : 'AR 6-DoF' + (xr && xr.hasDepth ? '+Depth' : '') + ' · aligned by ' + xr.alignSource + (driftFixes ? ` · ${driftFixes} drift fixes` : '') + (info.vioFixes ? ` · ${info.vioFixes} VIO guards` : '') + (surveyOn ? ` · <b>survey ${surveyFrames} key images</b>` : '');
+  $('xrStatus').innerHTML = authDenied ? `<b style="color:#ff6b6b">${authDeniedMsg}</b>` : statusLine(cam, t);
 }
 function xrMsg() {
   const pts = (client && client.layout && client.layout.points) || [];
@@ -726,9 +839,9 @@ $('sName').onchange = () => { S.name = $('sName').value.trim() || S.name; store.
 $('sFov').oninput = () => { S.fov = +$('sFov').value; $('sFovV').textContent = S.fov + '°'; store.set('fov', S.fov); if (tracker.source === 'manual') rebuildManual(); };
 $('sCls').onchange = () => { S.cls = $('sCls').value; store.set('cls2', S.cls); detector && detector.setOptions({ objects: S.cls === 'all' }); };
 $('sOutline').onchange = () => { S.outline = $('sOutline').checked; store.set('outline', S.outline); if (detector) detector.opts.outline = S.outline; };
-$('sScore').oninput = () => { S.minScore = +$('sScore').value; $('sScoreV').textContent = S.minScore; store.set('minScore5', S.minScore); detector && detector.setOptions({ minScore: S.minScore }); };
+$('sScore').oninput = () => { S.minScore = +$('sScore').value; $('sScoreV').textContent = S.minScore; store.set('minScore6', S.minScore); detector && detector.setOptions({ minScore: S.minScore }); };
 $('sFixed').onchange = () => { S.fixed = $('sFixed').checked; store.set('fixed', S.fixed); tracker.fixed = S.fixed; tracker.upAtFix = tracker.up(); toast(S.fixed ? 'Fixed camera: its pose is locked. Do not move the phone.' : 'Fixed camera off: the motion sensor follows the phone again.'); sendPose(); };
-$('sWorn').onchange = () => { S.worn = $('sWorn').checked; store.set('worn', S.worn); sendPose(); };
+$('sWorn').onchange = () => { S.worn = $('sWorn').checked; store.set('worn2', S.worn); sendPose(); };
 $('sMini').onchange = () => { S.mini = $('sMini').checked; store.set('mini', S.mini); };
 $('sMk').onchange = () => { S.showMk = $('sMk').checked; store.set('showMk', S.showMk); };
 </script>

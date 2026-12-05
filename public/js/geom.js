@@ -204,7 +204,7 @@
   }
 
   /** Estimate horizontal ground distance from anatomical keypoint spans (MonoLoco-style stature prior). */
-  function statureDepth(cam, kp, uCenter) {
+  function statureDepth(cam, kp, uCenter, bh = 0) {
     if (!kp || kp.length < 17) return null;
     const fy = cam.K.fy || cam.K.f;
     const avgY = (ids, thr = 0.35) => {
@@ -216,8 +216,18 @@
       return pts.length ? pts.reduce((s, k) => s + k[0], 0) / pts.length : NaN;
     };
     const faceY = avgY([0, 1, 2], 0.35), shY = avgY([5, 6], 0.35);
-    const hipY = avgY([11, 12], 0.35), kneeY = avgY([13, 14], 0.35), ankleY = avgY([15, 16], 0.35);
-    const candidates = [
+    const hipY = avgY([11, 12], 0.25), kneeY = avgY([13, 14], 0.35), ankleY = avgY([15, 16], 0.35);
+    const torsoPx = (isFinite(shY) && isFinite(hipY) && (hipY - shY) > 10) ? (hipY - shY)
+      : (isFinite(faceY) && isFinite(hipY) && (hipY - faceY) > 14 ? (hipY - faceY) * 0.69 : NaN);
+    // Seated / bent-leg posture: thighs are horizontal or legs tucked, so ankle/knee vertical span is compressed
+    const seated = isFinite(torsoPx) && (
+      (isFinite(kneeY) && (kneeY - hipY) < 0.42 * torsoPx) ||
+      (isFinite(ankleY) && (ankleY - hipY) < 1.05 * torsoPx)
+    );
+    const candidates = seated ? [
+      [faceY, hipY,   0.72, 0.14],
+      [shY,   hipY,   0.50, 0.17],
+    ] : [
       [faceY, ankleY, 1.50, 0.11],
       [shY,   ankleY, 1.34, 0.11],
       [faceY, kneeY,  1.12, 0.13],
@@ -229,11 +239,12 @@
     for (const [y0, y1, realM, relErr] of candidates) {
       if (!isFinite(y0) || !isFinite(y1)) continue;
       const px = y1 - y0;
-      if (px < 16) continue;
+      if (px < Math.max(20, (bh || 0) * 0.22)) continue;
+      if (bh > 45 && px < (realM / 1.75) * bh * 0.42) continue; // corrupted/crushed joint span relative to box
       if (!best || px > best.px) best = { px, realM, relErr, vMid: (y0 + y1) / 2 };
     }
     if (!best) return null;
-    const cx = avgX([11, 12, 5, 6], 0.35);
+    const cx = avgX([11, 12, 5, 6], 0.25);
     const u = isFinite(cx) ? cx : uCenter;
     const dCam = [(u - cam.K.cx) / cam.K.f, (best.vMid - cam.K.cy) / fy, 1];
     const dW = mat3Vec(mat3T(cam.R), dCam);
@@ -241,7 +252,8 @@
     const horiz = Math.hypot(dW[0], dW[1]) / dN;
     const dist3 = (best.realM * fy) / best.px;
     const r = Math.max(0.35, dist3 * Math.max(0.25, horiz));
-    return { r, sig: best.relErr * r + 0.16, ux: dW[0] / (Math.hypot(dW[0], dW[1]) || 1), uy: dW[1] / (Math.hypot(dW[0], dW[1]) || 1), u };
+    if (bh > 40 && r > Math.max(12, 2.2 * ((1.70 * fy) / Math.max(20, bh)))) return null;
+    return { r, sig: best.relErr * r + 0.16, ux: dW[0] / (Math.hypot(dW[0], dW[1]) || 1), uy: dW[1] / (Math.hypot(dW[0], dW[1]) || 1), u, seated };
   }
 
   /**
@@ -252,12 +264,13 @@
     const [bx, by, bw, bh] = bbox;
     const K = cam.K, fy = K.fy || K.f;
     const kp = opts && opts.kp;
-    const torsoPts = kp ? [11, 12, 5, 6].map(i => kp[i]).filter(k => k && k[2] > 0.35) : [];
+    const torsoPts = kp ? [11, 12, 5, 6].map(i => kp[i]).filter(k => k && k[2] > 0.25) : [];
     const uCenter = torsoPts.length ? torsoPts.reduce((s, k) => s + k[0], 0) / torsoPts.length : (foot ? foot[0] : bx + bw / 2);
     const footU = foot ? foot[0] : uCenter, footV = foot ? foot[1] : by + bh;
     const g = imageToGround(cam, footU, footV);
-    const sz = kp ? statureDepth(cam, kp, uCenter) : null;
-    const realAnkles = !!(kp && [15, 16].some(i => kp[i] && kp[i][2] > 0.35) && !(foot && foot.estimated));
+    const sz = kp ? statureDepth(cam, kp, uCenter, bh) : null;
+    const seated = !!(sz && sz.seated);
+    const realAnkles = !!(kp && !seated && [15, 16].some(i => kp[i] && kp[i][2] > 0.35) && !(foot && foot.estimated));
 
     if (!g && !sz) return null;
 
@@ -265,19 +278,21 @@
     const rayRef = mat3Vec(mat3T(cam.R), [(uCenter - K.cx) / K.f, (by + bh * 0.5 - K.cy) / fy, 1]);
     let ux = rayRef[0], uy = rayRef[1];
     let ul = Math.hypot(ux, uy);
-    if (g && (!kp || realAnkles)) {
+    const hasHw = !!(opts && isFinite(opts.hwDepth) && opts.hwDepth > 0.35 && opts.hwDepth < 14);
+    const hasAi = !!(opts && isFinite(opts.aiDepth) && opts.aiDepth > 0.30 && opts.aiDepth < 16);
+    if (sz && (seated || !g || !realAnkles)) {
+      ux = sz.ux; uy = sz.uy; ul = 1;
+    } else if (g && !hasHw && !hasAi && (!kp || realAnkles)) {
       const gx = g[0] - cam.C[0], gy = g[1] - cam.C[1];
       const gl = Math.hypot(gx, gy);
       if (gl > 1e-4) { ux = gx; uy = gy; ul = gl; }
-    } else if (sz) {
-      ux = sz.ux; uy = sz.uy; ul = 1;
     }
     if (ul < 1e-6) return null;
     ux /= ul; uy /= ul;
 
-    // Steeply overhead (drone / ceiling camera)
+    // Steeply overhead (true drone / ceiling camera >= 2.2m high without depth sensor)
     const gDist = g ? Math.hypot(g[0] - cam.C[0], g[1] - cam.C[1]) : (sz ? sz.r : 99);
-    const steep = Math.atan2(cam.C[2], gDist) > 50 * Math.PI / 180;
+    const steep = cam.C[2] >= 2.2 && Math.atan2(cam.C[2], gDist) > 55 * Math.PI / 180 && !hasHw && !hasAi;
     if (steep && g) {
       const d = mat3Vec(mat3T(cam.R), [(bx + bw / 2 - K.cx) / K.f, (by + bh / 2 - K.cy) / fy, 1]);
       const zMid = opts && opts.midZ != null ? opts.midZ : 0.85;
@@ -290,9 +305,38 @@
       return { x: g[0], y: g[1], h: 0, w: 0, dist: gDist, steep, ux, uy, sigR: 0.35, sigT: 0.35 };
     }
 
-    // Fused range along (ux, uy): combine ground ray (when ankles are real) + stature depth
+    // Fused range along (ux, uy): combine hardware ARCore depth, AI metric depth, stature depth, and ground ray
+    let hwR = null, hwSig = null;
+    if (hasHw) {
+      const vCam = [(uCenter - K.cx) / K.f, (by + bh * 0.38 - K.cy) / fy, 1];
+      const vW = mat3Vec(mat3T(cam.R), vCam);
+      const rCand = Math.max(0.35, opts.hwDepth * Math.hypot(vW[0], vW[1]));
+      if (!sz || rCand <= sz.r * 1.85) { hwR = rCand; hwSig = 0.20 + 0.03 * hwR; }
+    }
+    let aiR = null, aiSig = null;
+    if (hasAi) {
+      const vCam = [(uCenter - K.cx) / K.f, (by + bh * 0.36 - K.cy) / fy, 1];
+      const vW = mat3Vec(mat3T(cam.R), vCam);
+      const rCand = Math.max(0.30, opts.aiDepth * Math.hypot(vW[0], vW[1]));
+      if (!sz || (rCand <= sz.r * 2.15 && rCand >= sz.r * 0.35)) { aiR = rCand; aiSig = 0.22 + 0.075 * aiR; }
+    }
+
     let dist, sigR;
-    if (!kp) {
+    if (hwR != null || aiR != null) {
+      const srcs = [];
+      if (hwR != null) srcs.push([hwR, hwSig]);
+      if (aiR != null) srcs.push([aiR, aiSig]);
+      const baseR = srcs.reduce((s, a) => s + a[0], 0) / srcs.length;
+      if (sz && sz.r < baseR * 1.65 && sz.r > baseR * 0.50) srcs.push([sz.r, sz.sig]);
+      if (g && realAnkles) {
+        const sigRay = Math.max(0.18, ((gDist * gDist + cam.C[2] * cam.C[2]) / Math.max(0.25, Math.abs(cam.C[2]))) * 0.030);
+        if (gDist <= baseR * 1.55 && gDist >= baseR * 0.55) srcs.push([gDist, sigRay]);
+      }
+      let wSum = 0, rSum = 0;
+      for (const [r, s] of srcs) { const wi = 1 / (s * s); wSum += wi; rSum += wi * r; }
+      dist = rSum / wSum;
+      sigR = Math.sqrt(1 / wSum);
+    } else if (!kp) {
       dist = gDist;
       sigR = Math.max(0.18, ((dist * dist + cam.C[2] * cam.C[2]) / Math.max(0.25, Math.abs(cam.C[2]))) * 0.025);
     } else if (g && realAnkles) {
@@ -304,17 +348,21 @@
         dist = (w1 * gDist + w2 * sz.r) / (w1 + w2);
         sigR = Math.sqrt(1 / (w1 + w2));
       } else {
-        dist = gDist; sigR = sigRay;
+        // Torso keypoints missing (edge/cropped turn frame): do not over-trust low-angle foot ray
+        dist = gDist; sigR = Math.max(0.85, sigRay * 2.2);
       }
     } else if (sz) {
       dist = sz.r; sigR = sz.sig;
     } else {
       dist = gDist;
-      sigR = Math.max(0.35, ((dist * dist + cam.C[2] * cam.C[2]) / Math.max(0.25, Math.abs(cam.C[2]))) * 0.035);
+      sigR = Math.max(0.55, ((dist * dist + cam.C[2] * cam.C[2]) / Math.max(0.25, Math.abs(cam.C[2]))) * 0.045);
+    }
+    if (opts && isFinite(opts.turnRate) && opts.turnRate > 25) {
+      sigR = Math.max(sigR, sigR * (1 + Math.min(2.5, (opts.turnRate - 20) / 35)));
     }
 
-    const x = (!kp && g) ? g[0] : (cam.C[0] + ux * dist);
-    const y = (!kp && g) ? g[1] : (cam.C[1] + uy * dist);
+    const x = (!kp && g && hwR == null && aiR == null) ? g[0] : (cam.C[0] + ux * dist);
+    const y = (!kp && g && hwR == null && aiR == null) ? g[1] : (cam.C[1] + uy * dist);
     const c0 = toCam(cam, [x, y, 0]);
     const r3 = [cam.R[0][2], cam.R[1][2], cam.R[2][2]];
     const a = (by - K.cy) / fy;

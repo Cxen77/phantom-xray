@@ -17,6 +17,7 @@ const { Aligner } = require('./lib/align');
 const crypto = require('crypto');
 const { Stats } = require('./lib/stats');
 const { Recorder } = require('./lib/recorder');
+const { DiagLog } = require('./lib/diaglog');
 
 const HTTP_PORT = +process.env.HTTP_PORT || 8080;
 const HTTPS_PORT = +process.env.HTTPS_PORT || 8443;
@@ -118,6 +119,20 @@ function handler(req, res) {
       viewers: cl.filter(c => c.role === 'viewer').length, tracks: fusion.tracks.size, detector: gpu.status, device: gpu.device || null, restarts: gpu.restarts, recording: recorder.on,
       reid: !!gpu.reid, survey: { frames: survey.frames, points: survey.points, built: survey.built } }));
   }
+  if (url === '/api/frame') {
+    if (!allowed(req)) { res.writeHead(403); return res.end('join token needed'); }
+    const q = new URLSearchParams(rawQuery);
+    const f = latestFrames.get(q.get('id') || '');
+    if (!f) { res.writeHead(404, { 'Content-Type': 'text/plain', 'Cache-Control': 'no-store' }); return res.end('no frame'); }
+    res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Cache-Control': 'no-store', 'X-Frame-Ts': String(f.ts) });
+    return res.end(f.buf);
+  }
+  if (url === '/api/logs') {
+    if (!allowed(req)) { res.writeHead(403); return res.end('join token needed'); }
+    const q = new URLSearchParams(rawQuery);
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+    return res.end(JSON.stringify({ file: 'data/logs/eye.log.jsonl', entries: diag.recent(q.get('n')) }));
+  }
   if (url === '/api/stats') {
     if (!allowed(req)) { res.writeHead(403); return res.end('join token needed'); }
     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
@@ -198,6 +213,7 @@ function workerCall(pathq, buf, deadline) {
  * header: { seq, ts (send time, hub clock ms), conf, objects, outline }
  * reply : { type: 'det-result', seq, ...worker result, hub: { up, total }, ts (reply time, hub clock) }
  */
+const latestFrames = new Map(); // camId -> { buf, ts } latest JPEG uploaded by each camera
 function onFrame(c, buf) {
   const tArr = Date.now();
   if (!c.id || c.role !== 'camera' || buf.length < 8) return;
@@ -206,6 +222,7 @@ function onFrame(c, buf) {
   let h; try { h = JSON.parse(buf.subarray(4, 4 + hl).toString('utf8')); } catch (e) { return; }
   const jpeg = buf.subarray(4 + hl);
   if (h.kind === 'survey' || h.kind === 'reloc') return onSurveyFrame(c, h, jpeg);
+  latestFrames.set(c.id, { buf: Buffer.from(jpeg), ts: tArr });
   const seq = +h.seq || 0;
   const up = isFinite(h.ts) ? tArr - h.ts : NaN;
   if (recorder.on) recorder.frame(c.id, seq, jpeg, h);
@@ -247,6 +264,7 @@ function broadcastViewers(obj) { for (const c of clients.values()) if (c.role ==
 const fusion = new Fusion();
 fusion.setFloors((layout.floors || []).map(f => f.z));
 const stats = new Stats(400);
+const diag = new DiagLog(path.join(DATA, 'logs'), { enabled: process.env.EYE_LOG !== '0' });
 const recorder = new Recorder(path.join(DATA, 'sessions'));
 if (process.env.EYE_RECORD === '1') console.log('  recording session -> ' + recorder.start({ layout }));
 const autocal = { active: false, origin: null, personH: 1.7, solver: new AutoCalSolver(), last: null };
@@ -328,6 +346,7 @@ function cleanItems(items) {
     if (!d || typeof d !== 'object' || !isFinite(d.x) || !isFinite(d.y) || Math.abs(d.x) > 500 || Math.abs(d.y) > 500) continue;
     out.push({ cls: String(d.cls || 'person').slice(0, 24), score: num(d.score, 0, 1, 0.5), x: d.x, y: d.y, h: num(d.h, 0, 6, undefined), w: num(d.w, 0, 8, undefined),
       dist: num(d.dist, 0, 200, undefined), ux: num(d.ux, -1, 1, undefined), uy: num(d.uy, -1, 1, undefined), sigR: num(d.sigR, 0, 5, undefined), sigT: num(d.sigT, 0, 5, undefined),
+      depth: num(d.depth, 0.2, 20, undefined), ego: typeof d.ego === 'string' ? d.ego.slice(0, 12) : undefined,
       tid: Number.isInteger(d.tid) ? d.tid : undefined,
       app: Array.isArray(d.app) && d.app.length <= 48 && d.app.every(v => typeof v === 'number' && isFinite(v)) ? d.app : undefined,
       emb: Array.isArray(d.emb) && d.emb.length === 64 && d.emb.every(v => typeof v === 'number' && isFinite(v)) ? d.emb : undefined,
@@ -357,6 +376,7 @@ function camList() {
 function onConnection(ws, req) {
   const c = { ws, id: null, role: 'viewer', name: '', pose: null, fps: 0, lastDets: 0, ip: req.socket.remoteAddress };
   if (!allowed(req)) {   // tell the page why, then hang up
+    console.log(`! denied ${c.ip} (${req.url || '/'}) — missing or wrong ?k= join token`);
     try { ws.send(JSON.stringify({ type: 'denied', why: 'join token missing or wrong — scan the QR code on the dashboard again' })); } catch (e) {}
     setTimeout(() => { try { ws.close('no join token'); } catch (e) {} }, 100);
     return;
@@ -381,6 +401,7 @@ function onConnection(ws, req) {
         if (c.role === 'viewer') { send(c, { type: 'sim-layout', layout: simEnabled ? simLayout : null }); send(c, surveyStatus()); }
         else send(c, { type: 'map-ready', ready: survey.built });
         console.log(`+ ${c.role} ${c.name} (${id}) from ${c.ip}`);
+        diag.write('join', { role: c.role, id, name: c.name, ip: c.ip });
         broadcast({ type: 'peers', cams: camList() });
         break;
       }
@@ -390,6 +411,7 @@ function onConnection(ws, req) {
         if (Array.isArray(m.e2e)) m.e2e.slice(0, 50).forEach(v => stats.add('e2e_display', +v));
         if (c.pose) c.wasAligned = true;
         c.anchor = !!m.anchor; c.worn = !!c.ar && m.worn !== false;
+        if (!c.sim && c.role === 'camera' && c.pose) diag.logPose(c.id, c.name, c.pose, c.track, c.ar);
         if (!c.sim && c.role === 'camera') {
           const now = Date.now(), tp = isFinite(m.t) ? Math.min(now + 500, Math.max(now - 3000, m.t)) : now;
           const C = c.pose && Array.isArray(c.pose.C) && isFinite(c.pose.C[0]) && isFinite(c.pose.C[1]) ? c.pose.C : null;
@@ -401,12 +423,13 @@ function onConnection(ws, req) {
             fusion.ingestSelf(c.id, C[0], C[1], tp, 1.7, fz); scheduleWorld();
           }   // the wearer is on the map even if nobody sees them
         }
-        if (c.ar && !c.pose && !c.wasAligned && !c.sim && !layout.markers.length && !layout.points.length && !c.arOriginSent) {
+        if (c.ar && !c.pose && !c.wasAligned && !c.sim && !layout.markers.length && !survey.built && !c.arOriginSent) {
           const anyCal = [...clients.values()].some(x => x.role === 'camera' && !x.sim && (x.pose || x.wasAligned));
           const originAlive = arOriginId && clients.has(arOriginId);
           if (!anyCal && (!originAlive || arOriginId === c.id)) {
             arOriginId = c.id; c.arOriginSent = true;
             console.log(`  AR auto-origin -> ${c.name} (${c.id})`);
+            diag.write('ar-auto-origin', { id: c.id, name: c.name });
             send(c, { type: 'ar-auto-origin' });
           }
         }
@@ -427,6 +450,7 @@ function onConnection(ws, req) {
             const it = items[a.i];
             if (!c.sim && it && it.cls === 'person' && (it.dist || 0) < 15) aligner.observe(c.id, a.id, it.x, it.y, capS);
           }
+          if (!c.sim && items.length) diag.logDets(c.id, items, fusion.snapshot(now));
           scheduleWorld();
           if (!c.sim && items.length === 1) {
             const it = items[0];
@@ -505,12 +529,14 @@ function onConnection(ws, req) {
     if (recorder.on && c.role === 'camera' && c.id) recorder.msg(c.id, { type: 'bye' });
     if (c.id && clients.get(c.id) === c) {
       clients.delete(c.id);
+      latestFrames.delete(c.id);
       fusion.removeCamera(c.id);
       bgAutocal.cams.delete(c.id); aligner.forget(c.id);
       if (arOriginId === c.id) arOriginId = null;
       if (survey.collecting === c.id) { survey.collecting = null; broadcastViewers(surveyStatus()); }
       if (![...clients.values()].some(x => x.role === 'camera' && !x.sim && (x.pose || x.wasAligned))) bgAutocal.reset();
       console.log(`- ${c.role} ${c.name} (${c.id}) · ${ws.closeReason || 'closed'}`);
+      diag.write('leave', { role: c.role, id: c.id, name: c.name, reason: ws.closeReason || 'closed' });
       broadcast({ type: 'peers', cams: camList() });
       broadcast({ type: 'signal-gone', id: c.id });
     }
@@ -620,7 +646,8 @@ async function pollNgrok() {
       || (j.tunnels || []).find(t => t.public_url && t.public_url.startsWith('https'));
     if (t) {
       ngrok.url = t.public_url; ngrok.status = 'running';
-      if (!ngrok.printed) { ngrok.printed = true; console.log(`\n  ★ ngrok public link (any network, any phone):  ${ngrok.url}/c\n    dashboard: ${ngrok.url}\n`); broadcast({ type: 'public-url', url: ngrok.url }); }
+      const qk = OPEN ? '' : `?k=${TOKEN}`;
+      if (!ngrok.printed) { ngrok.printed = true; console.log(`\n  ★ ngrok public link (any network, any phone):  ${ngrok.url}/c${qk}\n    dashboard: ${ngrok.url}/${qk}\n`); broadcast({ type: 'public-url', url: ngrok.url }); }
       return true;
     }
   } catch (e) {}

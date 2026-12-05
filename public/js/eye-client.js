@@ -116,9 +116,10 @@
       const tNow = performance.now();
       const tracks = w.tracks.map(t => {
         let s = this.smooth.get(t.id);
-        if (!s) this.smooth.set(t.id, s = { fx: new OneEuro(), fy: new OneEuro() });
+        if (!s) this.smooth.set(t.id, s = { fx: new OneEuro(0.75, 0.12, 1.0), fy: new OneEuro(0.75, 0.12, 1.0) });
         s.seen = tNow;
-        const px = t.coast ? t.x : t.x + (t.vx || 0) * dt, py = t.coast ? t.y : t.y + (t.vy || 0) * dt;
+        const mv = Math.hypot(t.vx || 0, t.vy || 0) >= 0.22;
+        const px = (t.coast || !mv) ? t.x : t.x + (t.vx || 0) * dt, py = (t.coast || !mv) ? t.y : t.y + (t.vy || 0) * dt;
         return { ...t, x: s.fx.filter(px, tNow), y: s.fy.filter(py, tNow) };
       });
       for (const [k, s] of this.smooth) if (tNow - s.seen > 3000) this.smooth.delete(k);

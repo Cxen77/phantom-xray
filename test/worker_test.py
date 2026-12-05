@@ -180,5 +180,72 @@ if have_torch:
     ok("emb" not in W.build_dets(PoseRes(Boxes([[60, 95, 160, 400]], [0.8]), [standing_kp(110, 100, 300)]), None, H, 0.35, False, False, W.CamState(), t6, img7)[0],
        "without a re-ID model no vector is sent (colour signature only)")
 
+# 8. Metric depth map sampling ignores wall bleed and suppresses flat seg-only cloth ghosts
+dmap = np.full((H, 640), 3.55, dtype=np.float32)
+dmap[115:360, 165:235] = 1.45     # foreground torso
+dmap[200:240, 235:250] = 0.80     # stretched arm/hand
+dmap[120:320, 420:520] = 3.45     # flat background wall/cloth
+seg8 = SegRes(Boxes([[420, 120, 520, 320]], [0.71]), [np.array([[420, 120], [520, 120], [520, 320], [420, 320]], dtype=np.float32)])
+d8 = W.build_dets(PoseRes(Boxes([[150, 95, 250, 400]], [0.82]), [standing_kp(200, 100, 300)]),
+                  seg8, H, 0.35, False, False, W.CamState(), t6 + 20, img, depth_map=dmap)
+ok(len(d8) == 1 and d8[0].get("depth") is not None and abs(d8[0]["depth"] - 1.45) < 0.12 and (d8[0].get("depthBg") or 0) > 2.8,
+   f"metric depth samples torso cleanly and suppresses flat cloth ghost (count={len(d8)}, depth={d8 and d8[0].get('depth')}, bg={d8 and d8[0].get('depthBg')})")
+
+# 9. Dormant appearance recovery keeps the same tid across a 3.2s turn-away gap and zero-IoU pan
+cam9 = W.CamState()
+img9 = np.zeros((H, 640, 3), dtype=np.uint8)
+img9[:, :] = (20, 180, 30)   # vivid green shirt colour signature across pan positions
+tid_init = None
+for k in range(4):
+    dd = W.build_dets(PoseRes(Boxes([[80, 95, 180, 400]], [0.85]), [standing_kp(130, 100, 300)]),
+                      None, H, 0.35, False, False, cam9, t6 + 30 + k * 0.1, img9)
+    tid_init = dd[0]["tid"]
+# 3.2s gap (> TRACK_KEEP_S=1.8s), person reappears on opposite side of frame
+dd_back = W.build_dets(PoseRes(Boxes([[420, 95, 520, 400]], [0.85]), [standing_kp(470, 100, 300)]),
+                       None, H, 0.35, False, False, cam9, t6 + 33.5, img9)
+ok(tid_init == 1 and len(dd_back) == 1 and dd_back[0]["tid"] == 1,
+   f"dormant appearance memory restores same tid after 3.2s turn-away (init={tid_init}, recovered={dd_back and dd_back[0]['tid']})")
+
+# 10. BoT-SORT sparse optical-flow CMC preserves tid across a fast pan + 20s turn-away + edge crop filter
+cam10 = W.CamState()
+rng10 = np.random.default_rng(17)
+bg_pan = rng10.integers(0, 220, (H, 900, 3), dtype=np.uint8)
+for gy in range(20, H - 20, 40):
+    for gx in range(20, 880, 60):
+        cv2.rectangle(bg_pan, (gx, gy), (gx + 16, gy + 16), (int(gx % 255), 200, int((gy * 2) % 255)), -1)
+f0 = bg_pan[:, 0:640].copy()
+cv2.rectangle(f0, (320, 140), (420, 360), (20, 180, 30), -1)
+for k in range(3):
+    dd0 = W.build_dets(PoseRes(Boxes([[320, 95, 420, 400]], [0.85]), [standing_kp(370, 100, 300)]),
+                       None, H, 0.35, False, False, cam10, t6 + 50 + k * 0.1, f0)
+# Simulate a rapid 140 px pan (box shifts 320..420 -> 180..280 -> zero original IoU)
+f1 = bg_pan[:, 140:780].copy()
+cv2.rectangle(f1, (180, 140), (280, 360), (20, 180, 30), -1)
+dd_pan = W.build_dets(PoseRes(Boxes([[180, 95, 280, 400]], [0.85]), [standing_kp(230, 100, 300)]),
+                      None, H, 0.35, False, False, cam10, t6 + 50.35, f1)
+# Also verify 20s turn-away keeps tid=1 (< DORMANT_KEEP_S=45s) and partial low-conf left-edge ghost is dropped
+kp_edge = [[0, 0, 0.1] for _ in range(17)]
+dd_edge = W.build_dets(PoseRes(Boxes([[2, 120, 50, 340]], [0.49]), [kp_edge]),
+                       None, H, 0.35, False, False, cam10, t6 + 71.0, f1)
+dd_back20 = W.build_dets(PoseRes(Boxes([[180, 95, 280, 400]], [0.85]), [standing_kp(230, 100, 300)]),
+                         None, H, 0.35, False, False, cam10, t6 + 71.5, f1)
+ok(len(dd_pan) == 1 and dd_pan[0]["tid"] == 1 and len(dd_edge) == 0 and len(dd_back20) == 1 and dd_back20[0]["tid"] == 1,
+   f"BoT-SORT optical-flow CMC + 20s turn-away + edge ghost filter passed (pan_tid={dd_pan and dd_pan[0]['tid']}, edge_n={len(dd_edge)}, back20_tid={dd_back20 and dd_back20[0]['tid']})")
+
+# 11. Temporal depth spike guard rejects sudden wall bleed when box scale stays constant + OSNet Re-ID check
+cam11 = W.CamState()
+dmap_calm = np.full((H, 640), 1.80, dtype=np.float32)
+dmap_spike = np.full((H, 640), 2.95, dtype=np.float32)
+depths11 = []
+for k in range(5):
+    dm = dmap_spike if k == 4 else dmap_calm
+    d11 = W.build_dets(PoseRes(Boxes([[150, 95, 250, 400]], [0.85]), [standing_kp(200, 100, 300)]),
+                       None, H, 0.35, False, False, cam11, t6 + 80 + k * 0.15, img, depth_map=dm)
+    depths11.append(d11[0].get("depth"))
+reid_real = W.load_reid()
+reid_ok = True if reid_real is None else (len(reid_real.embed(img, [[150, 95, 250, 400]])[0] or []) == 64)
+ok(abs(depths11[-1] - 1.80) < 0.15 and reid_ok,
+   f"temporal depth smoother rejects sudden wall spike at constant scale (depths={depths11}, osnet_loaded={reid_real is not None})")
+
 print(f"\n{fails} FAILED" if fails else "\nall worker tests passed")
 sys.exit(1 if fails else 0)

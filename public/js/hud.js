@@ -84,7 +84,7 @@
       ctx.restore();
       if (d.kp) skeleton(ctx, d.kp, lw, 'rgba(255,212,0,0.95)');
       const dist = d.world ? ` ${d.world.dist.toFixed(1)}m` : '';
-      label(ctx, x + w / 2, y - lw * 2, `${d.trackId ? 'T' + d.trackId + ' ' : ''}${d.cls.toUpperCase()}${dist}`, '#111', lw, YEL);
+      label(ctx, x + w / 2, y - lw * 2, `${d.trackId ? 'Person ' + d.trackId + ' · ' : ''}${d.cls.toUpperCase()}${dist}`, '#111', lw, YEL);
     }
   }
 
@@ -208,8 +208,8 @@
         if (box3) {
           ctx.restore();
           const top = box3.y0 - lw * 4, cx = (box3.x0 + box3.x1) / 2;
-          const txt = team ? `◆ TEAM ${(camOf(world, tr.self) || {}).name || 'T' + tr.id} ${q.dist.toFixed(1)}m · 3D${fl}`
-            : `◆ X-RAY T${tr.id} ${q.dist.toFixed(1)}m · 3D from ${tr.seenBy.length} cameras${fl}`;
+          const txt = team ? `◆ TEAM ${(camOf(world, tr.self) || {}).name || 'Person ' + tr.id} ${q.dist.toFixed(1)}m · 3D${fl}`
+            : `◆ X-RAY Person ${tr.id} ${q.dist.toFixed(1)}m · 3D from ${tr.seenBy.length} cameras${fl}`;
           const l = label(ctx, cx, top - lw * 2, txt, '#111', lw, YEL);
           hits.push({ track: tr, src, x: Math.min(box3.x0, l.x), y: Math.min(top, l.y), w: Math.max(box3.x1 - box3.x0, l.w), h: box3.y1 - Math.min(top, l.y) });
           continue;
@@ -232,9 +232,9 @@
         }
         const xs = P.map(p => p[0]), ys = P.map(p => p[1]);
         const top = Math.min(...ys), cx = (Math.min(...xs) + Math.max(...xs)) / 2;
-        const txt = (coast ? `◇ LAST SEEN ${((tr.stale || 0) / 1000).toFixed(0)}s · T${tr.id} ${q.dist.toFixed(1)}m · ${name}`
-          : team ? `◆ TEAM ${(camOf(world, tr.self) || {}).name || 'T' + tr.id} ${q.dist.toFixed(1)}m`
-          : `◆ X-RAY T${tr.id} ${tr.cls.toUpperCase()} ${q.dist.toFixed(1)}m · via ${name}`) + fl;
+        const txt = (coast ? `◇ LAST SEEN ${((tr.stale || 0) / 1000).toFixed(0)}s · Person ${tr.id} ${q.dist.toFixed(1)}m · ${name}`
+          : team ? `◆ TEAM ${(camOf(world, tr.self) || {}).name || 'Person ' + tr.id} ${q.dist.toFixed(1)}m`
+          : `◆ X-RAY Person ${tr.id} ${tr.cls.toUpperCase()} ${q.dist.toFixed(1)}m · via ${name}`) + fl;
         const l = label(ctx, cx, top - lw * 2, txt, '#111', lw, coast ? 'rgba(255,212,0,0.55)' : YEL);
         hits.push({ track: tr, src, x: Math.min(Math.min(...xs), l.x), y: Math.min(top, l.y), w: Math.max(Math.max(...xs) - Math.min(...xs), l.w), h: Math.max(...ys) - Math.min(top, l.y) });
       } else {
@@ -249,7 +249,7 @@
         ctx.restore();
         const deg = Math.round(ang * 180 / Math.PI);
         const lx = right ? W - lw * 42 : lw * 42;
-        const l = label(ctx, lx, y + lw * 18, `${coast ? 'last ' : ''}T${tr.id} ${tr.cls} ${q.dist.toFixed(1)}m ${deg > 0 ? '→' : '←'}${Math.abs(deg)}°${behind ? ' BEHIND' : ''}${fl}`, '#111', lw, coast ? 'rgba(255,212,0,0.55)' : YEL);
+        const l = label(ctx, lx, y + lw * 18, `${coast ? 'last ' : ''}Person ${tr.id} ${tr.cls} ${q.dist.toFixed(1)}m ${deg > 0 ? '→' : '←'}${Math.abs(deg)}°${behind ? ' BEHIND' : ''}${fl}`, '#111', lw, coast ? 'rgba(255,212,0,0.55)' : YEL);
         hits.push({ track: tr, src, x: l.x, y: y - lw * 12, w: l.w, h: lw * 30 });
       }
     }

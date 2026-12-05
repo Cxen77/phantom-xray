@@ -26,7 +26,16 @@
       this.wctx = this.work.getContext('2d', { willReadFrequently: true });
       try { this.worker = new Worker('/js/marker-worker.js'); this.worker.onmessage = (e) => this._onDets(e.data); }
       catch (e) { this.worker = null; }
-      this._onOri = (e) => { if (e.beta != null) { this.ori = { alpha: e.alpha || 0, beta: e.beta, gamma: e.gamma || 0 }; } };
+      this._onOri = (e) => {
+        if (e.beta == null) return;
+        const raw = { alpha: e.alpha || 0, beta: e.beta, gamma: e.gamma || 0 };
+        if (!this.ori) { this.ori = raw; return; }
+        const wrap = (d) => ((d + 540) % 360) - 180;
+        const da = wrap(raw.alpha - this.ori.alpha), db = wrap(raw.beta - this.ori.beta), dg = wrap(raw.gamma - this.ori.gamma);
+        const mx = Math.max(Math.abs(da), Math.abs(db), Math.abs(dg));
+        const a = mx < 0.35 ? 0.05 : mx < 1.5 ? 0.22 : 0.7;
+        this.ori = { alpha: (this.ori.alpha + a * da + 360) % 360, beta: this.ori.beta + a * db, gamma: wrap(this.ori.gamma + a * dg) };
+      };
     }
 
     /** Ask for motion-sensor permission (iOS needs a user gesture) and start listening. */

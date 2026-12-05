@@ -39,8 +39,13 @@ OUTLINE_PTS = max(24, int(os.environ.get("EYE_OUTLINE_PTS", "64")))
 MAX_BATCH = max(1, int(os.environ.get("EYE_MAX_BATCH", "8")))
 SEG_CACHE_S = 0.6        # reuse a camera's last segmentation outlines for this long
 CARRY_SEG_ONLY_S = 0.25  # people found only by segmentation are carried over to pose-only frames this long
-LOW_CONF = 0.15          # weak detections are kept only when they continue a person already being tracked
-TRACK_KEEP_S = 1.2       # a per-camera track id survives this long without a detection
+LOW_CONF = 0.20          # weak detections are kept only when they continue a person already being tracked
+TRACK_KEEP_S = 1.8       # a per-camera track id survives this long without a detection
+DORMANT_KEEP_S = 45.0    # long-term appearance memory after turn-away or temporary departure
+DEPTH_ON = os.environ.get("EYE_DEPTH", "auto").lower()
+DEPTH_MODEL_ID = os.environ.get("EYE_DEPTH_MODEL", "depth-anything/Depth-Anything-V2-Metric-Indoor-Small-hf")
+DEPTH_H = max(140, (int(os.environ.get("EYE_DEPTH_H", "392")) // 14) * 14)
+DEPTH_EVERY = max(1, int(os.environ.get("EYE_DEPTH_EVERY", "1")))
 
 DEVICE = "cpu"
 DEVICE_NAME = "CPU"
@@ -53,6 +58,7 @@ STATE = {
     "device": DEVICE_NAME,
     "cuda": False,
     "half": False,
+    "depth": False,
     "models": [],
     "imgsz": IMGSZ,
     "seg_every": SEG_EVERY,
@@ -64,6 +70,7 @@ STATE = {
 
 SEG_MODEL = None
 POSE_MODEL = None
+DEPTH_MODEL = None
 SURVEY = None   # survey map for relocalisation (survey.py), created in main()
 
 
@@ -287,8 +294,25 @@ def dedupe_people(people):
     return kept
 
 
+def load_depth(device, half, cuda):
+    """Load Depth Anything V2 Metric Indoor Small on GPU when enabled (`EYE_DEPTH=auto|1|0`).
+    Caches under data/models/depth-hf so repeated startups load locally with no hub traffic."""
+    if DEPTH_ON in ("0", "false", "no", "off"):
+        return None
+    if DEPTH_ON == "auto" and not cuda:
+        return None
+    try:
+        dm = DepthModel(device, half)
+        STATE["depth"] = True
+        print(f"Metric depth model loaded: {os.path.basename(DEPTH_MODEL_ID)} ({DEPTH_H}p, half={half})", flush=True)
+        return dm
+    except Exception as exc:
+        print(f"Metric depth model disabled ({exc}); falling back to geometric depth.", flush=True)
+        return None
+
+
 def warmup_and_load():
-    global SEG_MODEL, POSE_MODEL, DEVICE, DEVICE_NAME, HALF, PREC, SEG_EVERY, RETINA, REID
+    global SEG_MODEL, POSE_MODEL, DEPTH_MODEL, DEVICE, DEVICE_NAME, HALF, PREC, SEG_EVERY, RETINA, REID
     REID = load_reid()
     STATE["reid"] = REID is not None
     try:
@@ -307,10 +331,15 @@ def warmup_and_load():
         print(f"Loading {STATE['models']} on {DEVICE_NAME} (half={HALF}, imgsz={IMGSZ}, seg every {SEG_EVERY}, retina masks {RETINA})...", flush=True)
         POSE_MODEL = YOLO(pose_w, task="pose")
         SEG_MODEL = YOLO(seg_w, task="segment")
+        DEPTH_MODEL = load_depth(DEVICE, HALF, cuda)
+        if DEPTH_MODEL is not None:
+            STATE["models"].append(os.path.basename(DEPTH_MODEL_ID))
         dummy = np.zeros((360, 640, 3), dtype=np.uint8)
         for _ in range(2):
             POSE_MODEL.predict([dummy], imgsz=IMGSZ, conf=0.3, verbose=False, device=DEVICE, **PREC)
             SEG_MODEL.predict([dummy], imgsz=IMGSZ, conf=0.3, classes=[0], verbose=False, device=DEVICE, retina_masks=RETINA, **PREC)
+            if DEPTH_MODEL is not None:
+                DEPTH_MODEL.predict_batch([dummy])
         STATE["ready"] = True
         print(f"Detection worker READY on {DEVICE_NAME}", flush=True)
     except Exception as exc:
@@ -381,7 +410,7 @@ def pose_people(pose_res, H, conf):
         if bw < 10 or bh < 20 or score < conf:
             continue
         kp = [[round(float(kx), 1), round(float(ky), 1), round(float(kc), 2)] for kx, ky, kc in pkps[i]]
-        if sum(1 for k in kp if k[2] > 0.35) < 3:
+        if sum(1 for k in kp if k[2] > 0.40) < 6 or sum(1 for j in (0, 5, 6, 11, 12) if kp[j][2] > 0.35) < 2:
             continue
         bbox = [round(float(x1), 1), round(float(y1), 1), round(bw, 1), round(bh, 1)]
         foot, f_est, est_top, est_h = foot_from_kp(kp, bbox, H)
@@ -418,16 +447,221 @@ def seg_dets(seg_res, conf, show_objects, want_outline):
 
 
 class CamState:
-    """Per-camera memory: frame counter and the last segmentation result (for frames without segmentation)."""
+    """Per-camera memory: frame counter, segmentation cache, active tracks, and dormant appearance memory."""
     def __init__(self):
         self.n = 0
         self.seg_people = []
         self.seg_kp = {}        # index in seg_people -> body joints of that person at segmentation time
         self.seg_t = 0.0
         self.last = time.time()
-        self.tracks = []        # per-camera person tracks: {tid, bbox, t, hits}
+        self.tracks = []        # per-camera active tracks: {tid, bbox, t, hits, weak, app, emb, depth}
+        self.dormant = []       # lost established tracks kept up to DORMANT_KEEP_S for turn-away/pan re-ID
         self.next_tid = 1
         self.emb = {}           # tid -> (learned appearance vector, frame number it was computed)
+        self.prev_gray = None   # 160px downsampled previous gray frame for BoT-SORT optical-flow CMC
+        self.bg_static = False
+
+
+def estimate_cam_motion(prev_gray, img, exclude_boxes, W, H):
+    """BoT-SORT-style sparse LK optical-flow Camera Motion Compensation (CMC).
+    Estimates the affine transform M (prev -> curr in full-frame pixels) using only background
+    features (excluding person bounding boxes) and reports whether the scene background stayed still."""
+    if img is None or W < 48 or H < 48:
+        return None, False, prev_gray
+    ws = 160
+    hs = max(48, int(round(ws * H / max(1, W))))
+    small = cv2.resize(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY), (ws, hs), interpolation=cv2.INTER_AREA)
+    if prev_gray is None or prev_gray.shape != small.shape:
+        return None, False, small
+    mask = np.full((hs, ws), 255, dtype=np.uint8)
+    sx, sy = ws / float(W), hs / float(H)
+    for bx, by, bw, bh in exclude_boxes or ():
+        x0 = max(0, int((bx - 0.12 * bw) * sx))
+        y0 = max(0, int((by - 0.12 * bh) * sy))
+        x1 = min(ws, int((bx + 1.12 * bw) * sx))
+        y1 = min(hs, int((by + 1.12 * bh) * sy))
+        if x1 > x0 and y1 > y0:
+            mask[y0:y1, x0:x1] = 0
+    pts0 = cv2.goodFeaturesToTrack(prev_gray, maxCorners=80, qualityLevel=0.02, minDistance=8, mask=mask)
+    if pts0 is None or len(pts0) < 6:
+        return None, False, small
+    pts1, st, _ = cv2.calcOpticalFlowPyrLK(prev_gray, small, pts0, None, winSize=(15, 15), maxLevel=2)
+    if pts1 is None or st is None:
+        return None, False, small
+    ok = st.ravel() == 1
+    if int(ok.sum()) < 6:
+        return None, False, small
+    p0 = pts0[ok].reshape(-1, 2)
+    p1 = pts1[ok].reshape(-1, 2)
+    med_px = float(np.median(np.linalg.norm(p1 - p0, axis=1)))
+    bg_static = (med_px / sx) < 4.5
+    M_s, _ = cv2.estimateAffinePartial2D(p0, p1, method=cv2.RANSAC, ransacReprojThreshold=2.5)
+    if M_s is None:
+        return None, bg_static, small
+    S_up = np.array([[1.0 / sx, 0.0, 0.0], [0.0, 1.0 / sy, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+    S_dn = np.array([[sx, 0.0, 0.0], [0.0, sy, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+    M3 = np.vstack([M_s, [0.0, 0.0, 1.0]])
+    M = (S_up @ M3 @ S_dn)[:2, :]
+    return M, bg_static, small
+
+
+def warp_box(bbox, M):
+    """Project a bounding box [x, y, w, h] forward using affine CMC matrix M."""
+    if M is None:
+        return bbox
+    x, y, w, h = bbox
+    pts = np.array([[x, y, 1.0], [x + w, y + h, 1.0]], dtype=np.float64) @ M.T
+    nw, nh = float(pts[1, 0] - pts[0, 0]), float(pts[1, 1] - pts[0, 1])
+    if not (nw > 4 and nh > 4 and np.isfinite(pts).all()):
+        return bbox
+    return [float(pts[0, 0]), float(pts[0, 1]), nw, nh]
+
+
+class DepthModel:
+    """Monocular metric indoor depth estimator (Depth Anything V2 Metric Indoor Small).
+    Runs in FP16 alongside YOLO so each detection gets absolute metric depth (`depth`) and background contrast (`depthBg`)."""
+
+    def __init__(self, device, half):
+        import torch
+        import torch.nn.functional as F
+        os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
+        from transformers import AutoModelForDepthEstimation
+        cache_dir = os.path.join(MODEL_DIR, "depth-hf")
+        dtype = torch.float16 if half else torch.float32
+        try:
+            self.model = AutoModelForDepthEstimation.from_pretrained(DEPTH_MODEL_ID, cache_dir=cache_dir, local_files_only=True, dtype=dtype)
+        except Exception:
+            self.model = AutoModelForDepthEstimation.from_pretrained(DEPTH_MODEL_ID, cache_dir=cache_dir, dtype=dtype)
+        self.dev = f"cuda:{device}" if isinstance(device, int) else str(device)
+        self.dtype = dtype
+        self.model = self.model.to(self.dev).eval()
+        self.torch = torch
+        self.F = F
+        self.mean = torch.tensor([0.485, 0.456, 0.406], device=self.dev, dtype=dtype).view(1, 3, 1, 1)
+        self.std = torch.tensor([0.229, 0.224, 0.225], device=self.dev, dtype=dtype).view(1, 3, 1, 1)
+
+    def predict_batch(self, imgs):
+        if not imgs:
+            return []
+        out = [None] * len(imgs)
+        groups = {}
+        for idx, img in enumerate(imgs):
+            H, W = img.shape[:2]
+            ht = DEPTH_H
+            wt = max(14, int(round((ht * W / max(1, H)) / 14.0)) * 14)
+            groups.setdefault((ht, wt), []).append((idx, img))
+        with self.torch.inference_mode():
+            for (ht, wt), items in groups.items():
+                tensors = [
+                    self.torch.from_numpy(cv2.cvtColor(im, cv2.COLOR_BGR2RGB)).to(self.dev, dtype=self.dtype).permute(2, 0, 1) / 255.0
+                    for _, im in items
+                ]
+                x = self.torch.stack(tensors, dim=0)
+                x = self.F.interpolate(x, size=(ht, wt), mode="bicubic", align_corners=False)
+                x = (x - self.mean) / self.std
+                pred = self.model(pixel_values=x).predicted_depth.float().cpu().numpy()
+                for k, (idx, _) in enumerate(items):
+                    out[idx] = pred[k]
+        return out
+
+
+def sample_det_depth(depth_map, det, W, H):
+    """Sample clean foreground metric depth (m) on a person's torso + adjacent background depth (m).
+    Uses trimmed lower-mid percentiles inside the mask/torso to avoid wall bleed and stretched hands."""
+    if depth_map is None or W <= 0 or H <= 0:
+        return None, None
+    Hd, Wd = depth_map.shape[:2]
+    sx, sy = Wd / float(W), Hd / float(H)
+    bx, by, bw, bh = det["bbox"]
+    x0, y0 = max(0, int(round(bx * sx))), max(0, int(round(by * sy)))
+    x1, y1 = min(Wd, int(round((bx + bw) * sx))), min(Hd, int(round((by + bh) * sy)))
+    pw, ph = x1 - x0, y1 - y0
+    if pw < 3 or ph < 4:
+        return None, None
+    patch = depth_map[y0:y1, x0:x1]
+    m_ol = None
+    ol = det.get("outline")
+    if ol and len(ol) >= 6:
+        poly = np.array([[int(round(px * sx)) - x0, int(round(py * sy)) - y0] for px, py in ol], dtype=np.int32)
+        m = np.zeros((ph, pw), dtype=np.uint8)
+        cv2.fillPoly(m, [poly], 1)
+        if min(pw, ph) >= 10:
+            m = cv2.erode(m, np.ones((3, 3), np.uint8), iterations=1)
+        upper_h = max(2, int(round(ph * 0.62)))
+        upper = m.copy()
+        upper[upper_h:, :] = 0
+        m_ol = (upper > 0) if int(upper.sum()) >= 12 else ((m > 0) if int(m.sum()) >= 8 else None)
+
+    m_kp = None
+    kp = det.get("kp")
+    pts = [kp[i] for i in (5, 6, 11, 12) if kp and i < len(kp) and kp[i][2] > 0.35]
+    if len(pts) < 2 and kp:
+        pts = [kp[i] for i in (0, 5, 6) if i < len(kp) and kp[i][2] > 0.35]
+    if len(pts) >= 2:
+        tx0 = int(round((min(p[0] for p in pts) * sx) - x0))
+        tx1 = int(round((max(p[0] for p in pts) * sx) - x0))
+        ty0 = int(round((min(p[1] for p in pts) * sy) - y0))
+        ty1 = int(round((max(p[1] for p in pts) * sy) - y0))
+        pad_x = max(1, int(0.1 * max(1, tx1 - tx0)))
+        tx0, tx1 = max(0, tx0 + pad_x), min(pw, tx1 - pad_x)
+        ty0, ty1 = max(0, ty0), min(ph, max(ty0 + 2, ty1))
+        if tx1 - tx0 >= 2 and ty1 - ty0 >= 2:
+            m_kp = np.zeros((ph, pw), dtype=bool)
+            m_kp[ty0:ty1, tx0:tx1] = True
+
+    if m_ol is not None and m_kp is not None and int((m_ol & m_kp).sum()) >= 8:
+        mask = m_ol & m_kp
+    elif m_ol is not None:
+        mask = m_ol
+    elif m_kp is not None:
+        mask = m_kp
+    else:
+        mask = np.zeros((ph, pw), dtype=bool)
+        mask[int(0.15 * ph):max(int(0.15 * ph) + 2, int(0.55 * ph)), int(0.25 * pw):max(int(0.25 * pw) + 2, int(0.75 * pw))] = True
+    vals = patch[mask]
+    vals = vals[(vals > 0.18) & (vals < 19.5)]
+    if len(vals) < 6 and m_ol is not None:
+        vals = patch[m_ol]
+        vals = vals[(vals > 0.18) & (vals < 19.5)]
+    if len(vals) < 6:
+        return None, None
+    lo, hi = np.percentile(vals, [15, 45])
+    core = vals[(vals >= lo) & (vals <= hi)]
+    fg = float(np.median(core if len(core) else vals))
+
+    # Local background border right outside box (left, right, top strips)
+    margin = max(3, int(round(0.14 * max(pw, ph))))
+    bg_parts = []
+    if x0 >= 3:
+        bg_parts.append(depth_map[y0:y1, max(0, x0 - margin):x0].ravel())
+    if Wd - x1 >= 3:
+        bg_parts.append(depth_map[y0:y1, x1:min(Wd, x1 + margin)].ravel())
+    if y0 >= 3:
+        bg_parts.append(depth_map[max(0, y0 - margin):y0, x0:x1].ravel())
+    bg = None
+    if bg_parts:
+        bg_all = np.concatenate(bg_parts)
+        bg_all = bg_all[(bg_all > 0.18) & (bg_all < 19.5)]
+        if len(bg_all) >= 10:
+            bg = round(float(np.percentile(bg_all, 65)), 2)
+    return round(fg, 2), bg
+
+
+def app_sim(a, b):
+    """Bhattacharyya similarity in [0, 1] between two HSV colour histograms."""
+    if not a or not b or len(a) != len(b):
+        return None
+    sa = float(sum(a)) or 100.0
+    sb = float(sum(b)) or 100.0
+    return float(sum(np.sqrt(max(0.0, (x / sa) * (y / sb))) for x, y in zip(a, b)))
+
+
+def blend_app(old, new, keep=0.65):
+    if not new:
+        return old
+    if not old or len(old) != len(new):
+        return list(new)
+    return [int(round(keep * o + (1.0 - keep) * n)) for o, n in zip(old, new)]
 
 
 def appearance(img, det):
@@ -534,39 +768,151 @@ def add_embeddings(people, img, cam):
                 cache[p["tid"]] = (e, cam.n)
             p["emb"] = e
     live = {p.get("tid") for p in people}
+    by_tid = {tr["tid"]: tr for tr in cam.tracks}
     for p in people:
-        if "emb" not in p and p.get("tid") in cache:
-            p["emb"] = cache[p["tid"]][0]
-    for tid in [t for t in cache if t not in live and t not in {tr["tid"] for tr in cam.tracks}]:
+        tid = p.get("tid")
+        if "emb" not in p and tid in cache:
+            p["emb"] = cache[tid][0]
+        if tid in by_tid and p.get("emb"):
+            by_tid[tid]["emb"] = p["emb"]
+    dormant_tids = {d["tid"] for d in getattr(cam, "dormant", ())}
+    for tid in [t for t in cache if t not in live and t not in by_tid and t not in dormant_tids]:
         del cache[tid]
 
 
-def assign_ids(people, cam, conf, now):
+def _recover_track(p, candidates, used_tids):
+    """Match an unmatched high-confidence person back to an unused active track (whip-pan) or dormant
+    memory (turn away & back) using appearance similarity, box scale, and metric depth consistency."""
+    best, best_score = None, -1.0
+    _, _, _, ph = p["bbox"]
+    avail = [c for c in candidates if c["tid"] not in used_tids]
+    single_room = len(avail) <= 1 and len(candidates) <= 2
+    for c in avail:
+        ch = max(1.0, c["bbox"][3])
+        if max(ph, ch) / max(1.0, min(ph, ch)) > (2.35 if single_room else 2.0):
+            continue
+        if p.get("depth") is not None and c.get("depth") is not None and abs(p["depth"] - c["depth"]) > 2.5:
+            continue
+        se = float(np.dot(p["emb"], c["emb"])) if (p.get("emb") and c.get("emb")) else None
+        sa = app_sim(p.get("app"), c.get("app"))
+        min_sa = 0.72 if single_room else 0.78
+        if se is not None:
+            if se < 0.76 or (sa is not None and sa < 0.68):
+                continue
+            sc = se
+        elif sa is not None:
+            if sa < min_sa:
+                continue
+            sc = sa
+        else:
+            continue
+        if sc > best_score:
+            best_score, best = sc, c
+    return best
+
+
+def _smooth_track_depth(tr, p, now):
+    """Reject sudden single-frame background-bleed depth spikes when bounding box scale stayed constant."""
+    fg = p.get("depth")
+    if fg is None:
+        return
+    bh = float(p["bbox"][3])
+    hist = tr.setdefault("d_hist", [])
+    recent = [h for h in hist if now - h[2] < 2.5]
+    if len(recent) >= 2:
+        med_d = float(np.median([h[0] for h in recent]))
+        med_bh = float(np.median([h[1] for h in recent]))
+        scale_ratio = max(bh, med_bh) / max(1.0, min(bh, med_bh))
+        if abs(fg - med_d) > 0.55 and (now - recent[-1][2]) < 0.65 and scale_ratio < 1.18:
+            p["depth"] = round(med_d, 2)
+            tr["depth"] = p["depth"]
+            return
+        if abs(fg - med_d) < 0.45:
+            sm = 0.45 * med_d + 0.55 * fg
+            p["depth"] = round(sm, 2)
+    recent.append((fg, bh, now))
+    tr["d_hist"] = recent[-5:]
+    tr["depth"] = p["depth"]
+
+
+def assign_ids(people, cam, conf, now, M=None, img=None):
     """Give each person this camera's own stable id (`tid`). Weak detections (score under the threshold) are
-    kept only when they continue an established track, which bridges short dips in confidence."""
-    cam.tracks = [t for t in cam.tracks if now - t["t"] < TRACK_KEEP_S]
-    pairs = match_boxes(people, cam.tracks)
+    kept only when they continue an established track, which bridges short dips in confidence.
+    Before matching, previous track boxes are compensated for camera rotation/pan using affine CMC `M`
+    (BoT-SORT strategy), and lost established tracks stay in `cam.dormant` up to DORMANT_KEEP_S."""
+    kept_tracks = []
+    dormant = list(getattr(cam, "dormant", []))
+    for t in cam.tracks:
+        if now - t["t"] < TRACK_KEEP_S:
+            kept_tracks.append(t)
+        elif t.get("hits", 0) >= 3 and (t.get("app") or t.get("emb")):
+            dormant.append(t)
+    cam.tracks = kept_tracks
+    cam.dormant = [d for d in dormant if now - d["t"] < DORMANT_KEEP_S]
+
+    pred_tracks = [{"bbox": warp_box(t["bbox"], M), "tid": t["tid"]} for t in cam.tracks] if M is not None else cam.tracks
+    pairs = match_boxes(people, pred_tracks)
     by_person = {i: j for i, j in pairs}
+    used_tids = {cam.tracks[j]["tid"] for j in by_person.values()}
+
+    # Lazy neural Re-ID only on unmatched high-confidence candidates needing pan/turn recovery
+    cands = [t for t in cam.tracks if t["tid"] not in used_tids] + cam.dormant
+    if REID is not None and img is not None and cands:
+        unmatched = [people[i] for i, p in enumerate(people) if i not in by_person and p["score"] >= conf and not p.get("emb")]
+        if unmatched:
+            for p, e in zip(unmatched, REID.embed(img, [p["bbox"] for p in unmatched])):
+                if e is not None:
+                    p["emb"] = e
+
     out = []
     for i, p in enumerate(people):
         j = by_person.get(i)
-        if j is None:
+        if j is not None:
+            tr = cam.tracks[j]
+            if p["score"] < conf:
+                tr["weak"] = tr.get("weak", 0) + 1
+                if tr["hits"] < 3 or tr["weak"] > 2:
+                    continue
+                p["weak"] = True
+            else:
+                tr["weak"] = 0
+                tr["hits"] += 1
+                if p.get("app"):
+                    tr["app"] = blend_app(tr.get("app"), p["app"])
+                if p.get("emb"):
+                    tr["emb"] = p["emb"]
+                _smooth_track_depth(tr, p, now)
+            tr["bbox"], tr["t"] = p["bbox"], now
+        else:
             if p["score"] < conf:
                 continue
-            tr = {"tid": cam.next_tid, "bbox": p["bbox"], "t": now, "hits": 1}
-            cam.next_tid += 1
-            cam.tracks.append(tr)
-        else:
-            tr = cam.tracks[j]
-            if p["score"] < conf and tr["hits"] < 3:
-                continue
-            tr["bbox"], tr["t"], tr["hits"] = p["bbox"], now, tr["hits"] + 1
+            rec = _recover_track(p, [t for t in cam.tracks] + cam.dormant, used_tids)
+            if rec is not None:
+                if rec in cam.dormant:
+                    cam.dormant.remove(rec)
+                    cam.tracks.append(rec)
+                tr = rec
+                tr["bbox"], tr["t"] = p["bbox"], now
+                tr["weak"] = 0
+                tr["hits"] = tr.get("hits", 0) + 1
+                if p.get("app"):
+                    tr["app"] = blend_app(tr.get("app"), p["app"], 0.75)
+                if p.get("emb"):
+                    tr["emb"] = p["emb"]
+                _smooth_track_depth(tr, p, now)
+            else:
+                tr = {"tid": cam.next_tid, "bbox": p["bbox"], "t": now, "hits": 1, "weak": 0,
+                      "app": p.get("app"), "emb": p.get("emb"), "depth": p.get("depth"),
+                      "d_hist": [(p["depth"], float(p["bbox"][3]), now)] if p.get("depth") is not None else []}
+                cam.next_tid += 1
+                cam.tracks.append(tr)
+            used_tids.add(tr["tid"])
         p["tid"] = tr["tid"]
         out.append(p)
     return out
 
 
-def build_dets(pose_res, seg_res, H, conf, show_objects, want_outline, cam, now, img=None):
+def build_dets(pose_res, seg_res, H, conf, show_objects, want_outline, cam, now, img=None, depth_map=None):
     people = pose_people(pose_res, H, min(conf, LOW_CONF))
     others = []
     if seg_res is not None:
@@ -580,7 +926,7 @@ def build_dets(pose_res, seg_res, H, conf, show_objects, want_outline, cam, now,
             cam.seg_kp[j] = people[i]["kp"]
             if sp[j]["outline"]:
                 people[i]["outline"] = sp[j]["outline"]
-        people += [d for j, d in enumerate(sp) if j not in matched]   # seen by segmentation only
+        people += [d for j, d in enumerate(sp) if j not in matched and d["score"] >= max(conf, 0.68)]   # seen by segmentation only (strict threshold avoids cloth/furniture ghosts)
     elif want_outline and cam.seg_people and now - cam.seg_t < SEG_CACHE_S:
         pairs = match_boxes(people, cam.seg_people)
         matched = set()
@@ -595,9 +941,40 @@ def build_dets(pose_res, seg_res, H, conf, show_objects, want_outline, cam, now,
         for p in people:
             if not p["outline"] and p["kp"]:
                 p["outline"] = outline_from_kp_cv(p["kp"], p["bbox"])
-    people = assign_ids(dedupe_people(people), cam, conf, now)
+    people = dedupe_people(people)
+    W = img.shape[1] if img is not None else 0
+    if W > 0:
+        # Filter low-confidence partial doorway/arm edge crops that lack torso keypoints and poison range
+        cleaned = []
+        for p in people:
+            kp = p.get("kp")
+            core_kp = sum(1 for idx in (5, 6, 11, 12) if kp and idx < len(kp) and kp[idx][2] > 0.35)
+            bx, _, bw, _ = p["bbox"]
+            at_edge = bx < W * 0.03 or (bx + bw) > W * 0.97
+            if at_edge and core_kp < 2 and p["score"] < max(conf, 0.56):
+                continue
+            cleaned.append(p)
+        people = cleaned
+    if depth_map is not None and W > 0:
+        kept = []
+        for p in people:
+            fg, bg = sample_det_depth(depth_map, p, W, H)
+            if fg is not None:
+                p["depth"] = fg
+            if bg is not None:
+                p["depthBg"] = bg
+            # Suppress flat wall / folded cloth seg-only ghosts that lack pose skeleton AND blend flat with background
+            if not p.get("kp") and fg is not None and bg is not None and (bg - fg) < 0.22 and p["score"] < 0.80:
+                continue
+            kept.append(p)
+        people = kept
+    M = None
+    if img is not None and W >= 48 and H >= 48:
+        excl = [p["bbox"] for p in people] + [t["bbox"] for t in cam.tracks]
+        M, cam.bg_static, cam.prev_gray = estimate_cam_motion(getattr(cam, "prev_gray", None), img, excl, W, H)
     for p in people:
         p["app"] = appearance(img, p)
+    people = assign_ids(people, cam, conf, now, M=M, img=img)
     add_embeddings(people, img, cam)
     return people + others
 
@@ -684,23 +1061,35 @@ class Batcher:
             res = SEG_MODEL.predict([imgs[k] for k in seg_idx], imgsz=IMGSZ, conf=min(min_conf, LOW_CONF),
                                     classes=None if objects else [0], verbose=False, device=DEVICE, retina_masks=RETINA, **PREC)
             seg_out = dict(zip(seg_idx, res))
+        td = time.perf_counter()
+        depth_out = {}
+        if DEPTH_MODEL is not None:
+            depth_idx = [
+                k for k, j in enumerate(live)
+                if (self.cams[j.cam].n - 1) % DEPTH_EVERY == 0
+                and ((pose_out[k] and len(pose_out[k].boxes) > 0) or (k in seg_out and len(seg_out[k].boxes) > 0))
+            ]
+            if depth_idx:
+                d_maps = DEPTH_MODEL.predict_batch([imgs[k] for k in depth_idx])
+                depth_out = dict(zip(depth_idx, d_maps))
         t2 = time.perf_counter()
-        infer_ms = (t2 - t1) * 1000.0
+        infer_ms = (td - t1) * 1000.0
+        depth_ms = (t2 - td) * 1000.0
         decode_ms = (t1 - t0) * 1000.0
         for k, j in enumerate(live):
             tp = time.perf_counter()
             H, W = imgs[k].shape[:2]
-            dets = build_dets(pose_out[k], seg_out.get(k), H, j.conf, j.objects, j.outline, self.cams[j.cam], now, imgs[k])
+            dets = build_dets(pose_out[k], seg_out.get(k), H, j.conf, j.objects, j.outline, self.cams[j.cam], now, imgs[k], depth_map=depth_out.get(k))
             post_ms = (time.perf_counter() - tp) * 1000.0
             j.finish({
                 "ready": True, "device": DEVICE_NAME, "cuda": STATE["cuda"], "w": W, "h": H,
-                "ms": round(infer_ms, 1), "seg": k in seg_out, "batch": len(live), "dets": dets,
+                "ms": round(infer_ms + depth_ms, 1), "seg": k in seg_out, "depth": k in depth_out, "bgStatic": bool(getattr(self.cams[j.cam], "bg_static", False)), "batch": len(live), "dets": dets,
                 "timing": {"queue": round((t0 - j.t_in) * 1000.0, 1), "decode": round(decode_ms, 1),
-                           "infer": round(infer_ms, 1), "post": round(post_ms, 1)},
+                           "infer": round(infer_ms, 1), "depth": round(depth_ms, 1), "post": round(post_ms, 1)},
             })
         STATE["frames"] += len(live)
         a = 0.15
-        STATE["ms_ema"] = infer_ms if STATE["frames"] == len(live) else (1 - a) * STATE["ms_ema"] + a * infer_ms
+        STATE["ms_ema"] = (infer_ms + depth_ms) if STATE["frames"] == len(live) else (1 - a) * STATE["ms_ema"] + a * (infer_ms + depth_ms)
         STATE["batch_ema"] = (1 - a) * STATE["batch_ema"] + a * len(live)
         for cam in [c for c, s in self.cams.items() if now - s.last > 60]:
             del self.cams[cam]
