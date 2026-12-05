@@ -64,6 +64,7 @@ STATE = {
 
 SEG_MODEL = None
 POSE_MODEL = None
+SURVEY = None   # survey map for relocalisation (survey.py), created in main()
 
 
 def pick_device():
@@ -287,7 +288,9 @@ def dedupe_people(people):
 
 
 def warmup_and_load():
-    global SEG_MODEL, POSE_MODEL, DEVICE, DEVICE_NAME, HALF, PREC, SEG_EVERY, RETINA
+    global SEG_MODEL, POSE_MODEL, DEVICE, DEVICE_NAME, HALF, PREC, SEG_EVERY, RETINA, REID
+    REID = load_reid()
+    STATE["reid"] = REID is not None
     try:
         from ultralytics import YOLO
         DEVICE, DEVICE_NAME, cuda = pick_device()
@@ -424,6 +427,7 @@ class CamState:
         self.last = time.time()
         self.tracks = []        # per-camera person tracks: {tid, bbox, t, hits}
         self.next_tid = 1
+        self.emb = {}           # tid -> (learned appearance vector, frame number it was computed)
 
 
 def appearance(img, det):
@@ -450,6 +454,91 @@ def appearance(img, det):
     if tot <= 0:
         return None
     return [int(round(v * 100.0 / tot)) for v in hist]
+
+
+class ReID:
+    """Optional learned appearance (re-identification) model, e.g. OSNet exported to ONNX by torchreid.
+    Used only if you put the file at data/models/reid.onnx (or EYE_REID=path). It gives a vector per person that
+    stays the same under different light and camera angles, much better than the colour signature. The vector is
+    reduced to 64 numbers with a fixed random projection (the same in every worker), which keeps the angles
+    between vectors, and is sent as `emb`."""
+    DIM = 64
+    EVERY = int(os.environ.get("EYE_REID_EVERY", "4"))   # recompute each person's vector every N frames
+
+    def __init__(self, path):
+        self.net = cv2.dnn.readNetFromONNX(path)
+        try:   # use the NVIDIA GPU when this OpenCV build has CUDA
+            if cv2.cuda.getCudaEnabledDeviceCount() > 0:
+                self.net.setPreferableBackend(cv2.dnn.DNN_BACKEND_CUDA)
+                self.net.setPreferableTarget(cv2.dnn.DNN_TARGET_CUDA_FP16)
+        except Exception:
+            pass
+        self.proj = None
+        self.mean = np.array([0.485, 0.456, 0.406], np.float32)
+        self.std = np.array([0.229, 0.224, 0.225], np.float32)
+
+    def embed(self, img, boxes):
+        """boxes: [x, y, w, h] in pixels. Returns one 64-number unit vector (or None) per box."""
+        H, W = img.shape[:2]
+        crops, keep = [], []
+        for k, (x, y, w, h) in enumerate(boxes):
+            x0, y0, x1, y1 = int(max(0, x)), int(max(0, y)), int(min(W, x + w)), int(min(H, y + h))
+            if x1 - x0 < 8 or y1 - y0 < 16:
+                continue
+            c = cv2.resize(img[y0:y1, x0:x1], (128, 256))[:, :, ::-1].astype(np.float32) / 255.0
+            crops.append(((c - self.mean) / self.std).transpose(2, 0, 1))
+            keep.append(k)
+        out = [None] * len(boxes)
+        if not crops:
+            return out
+        self.net.setInput(np.stack(crops).astype(np.float32))
+        feats = self.net.forward().reshape(len(crops), -1)
+        if self.proj is None or self.proj.shape[0] != feats.shape[1]:
+            self.proj = np.random.default_rng(1234).standard_normal((feats.shape[1], self.DIM)).astype(np.float32)
+        z = feats @ self.proj
+        z /= np.linalg.norm(z, axis=1, keepdims=True) + 1e-9
+        for k, v in zip(keep, z):
+            out[k] = [round(float(a), 3) for a in v]
+        return out
+
+
+def load_reid():
+    path = os.environ.get("EYE_REID") or os.path.join(MODEL_DIR, "reid.onnx")
+    if not os.path.exists(path):
+        return None
+    try:
+        r = ReID(path)
+        print(f"Re-identification model loaded: {os.path.basename(path)}", flush=True)
+        return r
+    except Exception as exc:
+        print(f"Re-identification model not usable ({exc}); using the colour signature only.", flush=True)
+        return None
+
+
+REID = None
+
+
+def add_embeddings(people, img, cam):
+    """Learned appearance per person, recomputed every few frames per track and reused in between."""
+    if REID is None or img is None or not people:
+        return
+    cache = cam.emb
+    todo = [p for p in people if p.get("tid") is None or p["tid"] not in cache or cam.n - cache[p["tid"]][1] >= REID.EVERY]
+    if todo:
+        for p, e in zip(todo, REID.embed(img, [p["bbox"] for p in todo])):
+            if e is not None and p.get("tid") is not None:
+                old = cache.get(p["tid"])
+                if old and old[0]:   # smooth: one blurred frame should not change who this is
+                    v = np.array(old[0]) * 0.6 + np.array(e) * 0.4
+                    e = [round(float(a), 3) for a in v / (np.linalg.norm(v) + 1e-9)]
+                cache[p["tid"]] = (e, cam.n)
+            p["emb"] = e
+    live = {p.get("tid") for p in people}
+    for p in people:
+        if "emb" not in p and p.get("tid") in cache:
+            p["emb"] = cache[p["tid"]][0]
+    for tid in [t for t in cache if t not in live and t not in {tr["tid"] for tr in cam.tracks}]:
+        del cache[tid]
 
 
 def assign_ids(people, cam, conf, now):
@@ -509,6 +598,7 @@ def build_dets(pose_res, seg_res, H, conf, show_objects, want_outline, cam, now,
     people = assign_ids(dedupe_people(people), cam, conf, now)
     for p in people:
         p["app"] = appearance(img, p)
+    add_embeddings(people, img, cam)
     return people + others
 
 
@@ -637,18 +727,57 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         path = urlparse(self.path).path
         if path == "/health":
-            return self._send_json(200, dict(STATE, ms_ema=round(STATE["ms_ema"], 1), batch_ema=round(STATE["batch_ema"], 2)))
+            return self._send_json(200, dict(STATE, ms_ema=round(STATE["ms_ema"], 1), batch_ema=round(STATE["batch_ema"], 2),
+                                             survey=SURVEY.status() if SURVEY else None))
+        if path == "/survey/status":
+            return self._send_json(200, SURVEY.status() if SURVEY else {"error": "survey unavailable"})
         return self._send_json(404, {"error": "not found"})
+
+    def _survey(self, path, qs, body):
+        """Survey + relocalisation. These run on the CPU in the request's own thread, next to detection."""
+        if SURVEY is None:
+            return self._send_json(200, {"error": "survey unavailable"})
+        def nums(key, n):
+            try:
+                v = [float(x) for x in qs.get(key, [""])[0].split(",")]
+                return v if len(v) == n and all(np.isfinite(v)) else None
+            except ValueError:
+                return None
+        if path == "/survey/build":
+            return self._send_json(200, SURVEY.build())
+        if path == "/survey/clear":
+            SURVEY.clear()
+            return self._send_json(200, SURVEY.status())
+        img = cv2.imdecode(np.frombuffer(body, dtype=np.uint8), cv2.IMREAD_COLOR) if body else None
+        if img is None:
+            return self._send_json(400, {"error": "bad image"})
+        K, R, C = nums("K", 4), nums("R", 9), nums("C", 3)
+        if path == "/survey/frame":
+            if not (K and R and C):
+                return self._send_json(400, {"error": "K, R and C are needed"})
+            r = SURVEY.add_frame(img, K, np.array(R).reshape(3, 3), C)
+            return self._send_json(200, dict(r, **SURVEY.status()))
+        fov = nums("fov", 1)
+        t0 = time.perf_counter()
+        r = SURVEY.relocalize(img, K=K, fov=fov[0] if fov else None)
+        r["ms"] = round((time.perf_counter() - t0) * 1000.0, 1)
+        r["w"], r["h"] = int(img.shape[1]), int(img.shape[0])
+        return self._send_json(200, r)
 
     def do_POST(self):
         parsed = urlparse(self.path)
-        if parsed.path != "/detect":
+        if parsed.path not in ("/detect", "/reloc", "/survey/frame", "/survey/build", "/survey/clear"):
             return self._send_json(404, {"error": "not found"})
         length = int(self.headers.get("Content-Length") or 0)
-        if length <= 0 or length > 8 * 1024 * 1024:
+        if length < 0 or length > 8 * 1024 * 1024 or (length == 0 and parsed.path in ("/detect", "/reloc", "/survey/frame")):
             return self._send_json(400, {"error": "invalid body size"})
-        body = self.rfile.read(length)
+        body = self.rfile.read(length) if length else b""
         qs = parse_qs(parsed.query)
+        if parsed.path != "/detect":
+            try:
+                return self._survey(parsed.path, qs, body)
+            except Exception as exc:   # a bad survey request must never take the worker down
+                return self._send_json(200, {"error": str(exc)})
         try:
             conf = max(0.12, min(0.85, float(qs.get("conf", ["0.35"])[0])))
         except ValueError:
@@ -665,6 +794,14 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
+    global SURVEY
+    try:
+        import survey
+        SURVEY = survey.SurveyMap(os.path.join(ROOT, "data", "survey"))
+        st = SURVEY.status()
+        print(f"Survey map: {st['frames']} key images, {st['points']} points", flush=True)
+    except Exception as exc:
+        print(f"Survey map unavailable: {exc}", flush=True)
     threading.Thread(target=warmup_and_load, daemon=True).start()
     threading.Thread(target=BATCHER.run_forever, daemon=True).start()
     srv = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)

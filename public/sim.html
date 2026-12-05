@@ -258,8 +258,8 @@ function detect(c) {
     c.dets.push(d);
   }
   if (c.autocal.active) c.autocal.process(c.dets, G.intrinsics(VW, VH, c.fov + c.fovErr), [truth.R[0][2], truth.R[1][2], truth.R[2][2]], c.client.serverNow());
-  c.client.send({ type: 'dets', fps: 10, items: c.dets.filter(d => d.world).map(d => { const sh = EyeDetector.normShape(d); return { cls: d.cls, score: +d.score.toFixed(2),
-    x: +d.world.x.toFixed(3), y: +d.world.y.toFixed(3), h: +d.world.h.toFixed(2), w: +d.world.w.toFixed(2), dist: +d.world.dist.toFixed(2), kp: sh.kp, ol: sh.ol }; }) });
+  c.client.send({ type: 'dets', fps: 10, cam: G.wireCam(est), items: c.dets.filter(d => d.world).map(d => { const sh = EyeDetector.normShape(d); return { cls: d.cls, score: +d.score.toFixed(2),
+    x: +d.world.x.toFixed(3), y: +d.world.y.toFixed(3), h: +d.world.h.toFixed(2), w: +d.world.w.toFixed(2), dist: +d.world.dist.toFixed(2), kp: sh.kp, ol: sh.ol, kpi: G.wireKp(d.kp, VW, VH) }; }) });
 }
 
 let poseAcc = 0;

@@ -331,18 +331,18 @@
    * Billboard quad (facing the camera) for an object standing at (x,y) with size w x h.
    * Returns {pts:[bl, br, tr, tl] in image px, foot:[u,v], visible, inFrame, angle, dist}
    */
-  function objectQuad(cam, x, y, w, h) {
+  function objectQuad(cam, x, y, w, h, z0 = 0) {
     let dx = x - cam.C[0], dy = y - cam.C[1];
     const dist = Math.hypot(dx, dy) || 1e-6;
     dx /= dist; dy /= dist;
     const px = -dy * w / 2, py = dx * w / 2;
-    const world = [[x - px, y - py, 0], [x + px, y + py, 0], [x + px, y + py, h], [x - px, y - py, h]];
+    const world = [[x - px, y - py, z0], [x + px, y + py, z0], [x + px, y + py, z0 + h], [x - px, y - py, z0 + h]];
     const pr = world.map(p => project(cam, p));
-    const foot = project(cam, [x, y, 0]);
-    const head = project(cam, [x, y, h]);
+    const foot = project(cam, [x, y, z0]);
+    const head = project(cam, [x, y, z0 + h]);
     const visible = pr.every(p => p[2] > 0.05);
     // which image side does it lie on? -> use camera-relative angle
-    const v = [x - cam.C[0], y - cam.C[1], h / 2 - cam.C[2]];
+    const v = [x - cam.C[0], y - cam.C[1], z0 + h / 2 - cam.C[2]];
     const cc = mat3Vec(cam.R, v);
     const angle = Math.atan2(cc[0], cc[2]); // + right, - left
     let inFrame = false;
@@ -428,16 +428,47 @@
     return out;
   }
 
+  /** Camera as sent to the hub with detections (for 3D skeletons): K as image fractions, rotation rows, centre. */
+  function wireCam(cam) {
+    if (!cam || !cam.K || !cam.R) return null;
+    const K = cam.K, R = cam.R, r = (v, d) => +v.toFixed(d);
+    return { K: [r(K.f / K.W, 5), r((K.fy || K.f) / K.H, 5), r(K.cx / K.W, 5), r(K.cy / K.H, 5)],
+      R: [R[0][0], R[0][1], R[0][2], R[1][0], R[1][1], R[1][2], R[2][0], R[2][1], R[2][2]].map(v => r(v, 5)), C: cam.C.map(v => r(v, 3)) };
+  }
+  /** Joints in pixels -> image fractions. */
+  function wireKp(kp, W, H) {
+    return kp && kp.length === 17 ? kp.map(k => [+(k[0] / W).toFixed(4), +(k[1] / H).toFixed(4), +(+k[2]).toFixed(2)]) : undefined;
+  }
+  /** Floor (height in metres) a camera stands on: the highest floor at least 0.3 m below it. */
+  function floorOf(cam, floors) {
+    const zs = (floors || []).map(f => +f.z).filter(isFinite).sort((a, b) => a - b);
+    if (!cam || zs.length < 2) return 0;
+    let best = zs[0];
+    for (const z of zs) if (z <= cam.C[2] - 0.3) best = z;
+    return best;
+  }
+  /** The same camera with its floor at height fz moved down to z = 0 (so floor-plane maths works on any floor). */
+  const floorCache = new WeakMap();
+  function onFloor(cam, fz) {
+    if (!cam || !fz) return cam;
+    const hit = floorCache.get(cam);
+    if (hit && hit.fz === fz) return hit.cam;
+    const out = camFromRC(cam.K, cam.R, [cam.C[0], cam.C[1], cam.C[2] - fz]);
+    out.fov = cam.fov; out.reprojErr = cam.reprojErr;
+    floorCache.set(cam, { fz, cam: out });
+    return out;
+  }
+
   /** Serializable pose summary for the map. */
-  function poseSummary(cam) {
+  function poseSummary(cam, fz = 0) {
     if (!cam) return null;
     return { C: cam.C.map(v => +v.toFixed(3)), yaw: +cam.yaw.toFixed(4), pitch: +cam.pitch.toFixed(4),
              fov: cam.fov, hfov: 2 * Math.atan((cam.K.W / 2) / cam.K.f), err: +(cam.reprojErr || 0).toFixed(2),
-             foot: footprint(cam) };
+             foot: footprint(onFloor(cam, fz)), fz: fz || undefined };
   }
 
   const Geom = { solve, homography, applyH, intrinsics, cameraFromPoints, project, toCam, imageToGround,
-    bboxToWorld, objectQuad, deviceRotation, deviceFromCam, gyroAnchor, withRotation, camFromRC, orthonormal, poseSummary, lookAt, footprint,
+    bboxToWorld, objectQuad, wireCam, wireKp, floorOf, onFloor, deviceRotation, deviceFromCam, gyroAnchor, withRotation, camFromRC, orthonormal, poseSummary, lookAt, footprint,
     mat3Mul, mat3Vec, mat3T, mat3Inv, cross, dot, norm };
   if (typeof module !== 'undefined' && module.exports) module.exports = Geom;
   else root.Geom = Geom;

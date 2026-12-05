@@ -236,6 +236,7 @@
           <div class="card-h">
             <h3 class="card-t"><svg><use href="#i-map"/></svg>Shared map</h3>
             <span class="grow"></span>
+            <div class="seg" id="floorSeg" hidden title="Which floor to show"></div>
             <div class="seg" id="mapTools">
               <button class="on" id="tLines">Sight lines</button>
               <button class="on" id="tTrails">Trails</button>
@@ -315,11 +316,30 @@
         </div>
         <div class="col">
           <div class="card">
+            <div class="card-h"><h3 class="card-t"><svg><use href="#i-target"/></svg>Survey map — cameras place themselves</h3></div>
+            <div class="card-b">
+              <p class="note">Walk the building once with an aligned AR phone. Afterwards any camera that sees part of the surveyed walls finds its own position and lens from one picture — no marker, no walker. Needs the detection worker.</p>
+              <div class="row" style="align-items:flex-end">
+                <label class="field">Survey phone (AR mode) <select id="svCam" style="min-width:160px"></select></label>
+              </div>
+              <div class="row" style="margin-top:12px"><button class="btn btn-primary" id="svStart"><svg class="i"><use href="#i-play"/></svg>Start walk</button><button class="btn" id="svBuild"><svg class="i"><use href="#i-check"/></svg>Finish &amp; build</button><span class="grow"></span><button class="btn btn-ghost btn-danger" id="svClear">Clear map</button></div>
+              <div id="svStatus" class="note" style="margin-top:10px"></div>
+            </div>
+          </div>
+          <div class="card">
             <div class="card-h"><h3 class="card-t"><svg><use href="#i-target"/></svg>Floor points</h3></div>
             <div class="card-b">
               <p class="note">Optional. Tape marks on the floor at these coordinates (metres); each camera must see 4 or more of them.</p>
               <table class="t" id="ptTable"></table>
               <div class="row" style="margin-top:12px"><button class="btn btn-sm" id="ptAdd"><svg class="i"><use href="#i-plus"/></svg>Point</button><button class="btn btn-sm" id="ptSq">Add 2×2 m square</button><span class="grow"></span><button class="btn btn-sm btn-primary" id="ptSave">Save layout</button></div>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-h"><h3 class="card-t"><svg><use href="#i-map"/></svg>Floors</h3></div>
+            <div class="card-b">
+              <p class="note">One row per floor, with the height of its floor surface above the ground floor (metres). Cameras and people are placed on the floor they stand on; people on another floor are shown as “↑ 1 floor up”.</p>
+              <table class="t" id="flTable"></table>
+              <div class="row" style="margin-top:12px"><button class="btn btn-sm" id="flAdd"><svg class="i"><use href="#i-plus"/></svg>Floor</button><span class="grow"></span><button class="btn btn-sm btn-primary" id="flSave">Save layout</button></div>
             </div>
           </div>
           <div class="card">
@@ -368,7 +388,18 @@
 'use strict';
 const $ = (id) => document.getElementById(id);
 const client = new EyeClient({ role: 'viewer', id: eyeStableId('dash') + '-' + Math.random().toString(36).slice(2, 5), name: 'dashboard' });
-let layout = null, simLayout = null, editPts = null, editMk = [], world = { tracks: [], cams: [] };
+let layout = null, simLayout = null, editPts = null, editMk = [], editFl = [{ name: 'Ground', z: 0 }], world = { tracks: [], cams: [] };
+let viewFloor = null;   // null = all floors
+const floorsOf = () => (layout && layout.floors && layout.floors.length ? layout.floors : [{ name: 'Ground', z: 0 }]).slice().sort((a, b) => a.z - b.z);
+/** Floor a height belongs to (people: their feet; cameras: 0.3 m below the lens). */
+function floorAt(z) { const fl = floorsOf(); let best = fl[0]; for (const f of fl) if (f.z <= (z || 0) + 0.6) best = f; return best; }
+function renderFloorSeg() {
+  const fl = floorsOf(), seg = $('floorSeg');
+  seg.hidden = fl.length < 2;
+  if (viewFloor != null && !fl.some(f => f.z === viewFloor)) viewFloor = null;
+  seg.innerHTML = `<button class="${viewFloor == null ? 'on' : ''}" data-fz="">All floors</button>` + fl.map(f => `<button class="${viewFloor === f.z ? 'on' : ''}" data-fz="${f.z}">${esc(f.name)}</button>`).join('');
+  seg.querySelectorAll('button').forEach(b => b.onclick = () => { viewFloor = b.dataset.fz === '' ? null : +b.dataset.fz; renderFloorSeg(); });
+}
 const trails = new Map();
 const opt = { lines: true, trails: true, wall: false };
 const latHist = [];   // end-to-end p95, one point per second: {t, v}
@@ -417,7 +448,7 @@ client.on('config', (c) => {
 $('simBtn').onclick = () => client.send({ type: 'sim', enabled: !simOn });
 $('resetLayout').onclick = () => { if (confirm('Clear the live map: remove all walls, markers and floor points?')) client.send({ type: 'reset-layout' }); };
 client.on('sim-layout', (m) => { simLayout = m.layout; });
-client.on('layout', (L) => { layout = L; editPts = L.points.map(p => ({ ...p })); editMk = (L.markers || []).map(m => ({ ...m })); renderPts(); renderMk(); });
+client.on('layout', (L) => { layout = L; editPts = L.points.map(p => ({ ...p })); editMk = (L.markers || []).map(m => ({ ...m })); editFl = floorsOf().map(f => ({ ...f })); renderPts(); renderMk(); renderFl(); renderFloorSeg(); });
 client.on('world', (w) => {
   world = w;
   const now = Date.now();
@@ -580,9 +611,29 @@ function refreshOrigin() {
   const sel = $('acOrigin'), cur = sel.value;
   const opts = world.cams.map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('');
   if (sel.dataset.o !== opts) { sel.innerHTML = opts || '<option value="">no cameras</option>'; sel.dataset.o = opts; if (world.cams.some(c => c.id === cur)) sel.value = cur; }
+  renderSurvey();
 }
 $('acStart').onclick = () => { if (!world.cams.length) return alert('Connect cameras first'); client.send({ type: 'autocal-start', origin: $('acOrigin').value, personH: +$('acH').value || 1.7 }); };
 $('acStop').onclick = () => client.send({ type: 'autocal-stop' });
+// survey map
+let survey = {};
+function renderSurvey() {
+  const sel = $('svCam'), cur = sel.value, ar = world.cams.filter(c => c.ar);
+  const opts = ar.map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('');
+  if (sel.dataset.o !== opts) { sel.innerHTML = opts || '<option value="">no AR phone connected</option>'; sel.dataset.o = opts; if (ar.some(c => c.id === cur)) sel.value = cur; }
+  const s = survey;
+  $('svStart').disabled = !ar.length || s.available === false || s.busy;
+  $('svBuild').disabled = !s.collecting && !s.frames || s.busy;
+  $('svStatus').innerHTML = s.available === false ? '<span class="badge warn">worker off</span> start the hub with the detection worker to use the survey map.'
+    : s.busy ? '<span class="badge warn dot">building…</span>'
+    : (s.collecting ? `<span class="badge warn dot">walking</span> <b>${esc(s.collectingName || '')}</b> · ` : s.built ? '<span class="badge ok">map ready</span> ' : '')
+      + `${s.frames || 0} key images · ${(s.points || 0).toLocaleString()} map points`
+      + (s.lastBuild && s.lastBuild.pairs != null ? ` · built from ${s.lastBuild.pairs} image pairs` : '');
+}
+client.on('survey-status', (m) => { survey = m; renderSurvey(); });
+$('svStart').onclick = () => { const cam = $('svCam').value; if (!cam) return alert('Connect a phone in AR mode first'); client.send({ type: 'survey', action: 'start', cam }); };
+$('svBuild').onclick = () => client.send({ type: 'survey', action: 'build' });
+$('svClear').onclick = () => { if (confirm('Delete the survey map? Cameras will need markers, a walker or a new survey to place themselves.')) client.send({ type: 'survey', action: 'clear' }); };
 $('acApply').onclick = () => client.send({ type: 'autocal-apply' });
 client.on('autocal-status', (m) => {
   const name = (id) => (world.cams.find(c => c.id === id) || {}).name || id;
@@ -603,7 +654,16 @@ function renderPts() {
   t.querySelectorAll('[data-del]').forEach(b => b.onclick = () => { editPts.splice(+b.dataset.del, 1); renderPts(); });
 }
 $('ptAdd').onclick = () => { const n = String.fromCharCode(65 + editPts.length); editPts.push({ name: n, x: 0, y: 0 }); renderPts(); };
-$('ptSave').onclick = () => { client.send({ type: 'layout', layout: { ...(layout || {}), points: editPts, markers: editMk } }); };
+$('ptSave').onclick = () => { client.send({ type: 'layout', layout: { ...(layout || {}), points: editPts, markers: editMk, floors: editFl } }); };
+function renderFl() {
+  const t = $('flTable');
+  t.innerHTML = '<tr><th>Name</th><th>Floor height (m)</th><th></th></tr>' + editFl.map((f, i) =>
+    `<tr><td><input data-i="${i}" data-k="name" value="${esc(f.name)}"></td><td><input data-i="${i}" data-k="z" type="number" step="0.1" value="${f.z}"></td><td>${i ? delBtn(i) : ''}</td></tr>`).join('');
+  t.querySelectorAll('input').forEach(inp => inp.oninput = () => { const f = editFl[+inp.dataset.i]; f[inp.dataset.k] = inp.dataset.k === 'name' ? inp.value : +inp.value; });
+  t.querySelectorAll('[data-del]').forEach(b => b.onclick = () => { editFl.splice(+b.dataset.del, 1); renderFl(); });
+}
+$('flAdd').onclick = () => { const top = Math.max(...editFl.map(f => f.z)); editFl.push({ name: 'Floor ' + editFl.length, z: +(top + 3.2).toFixed(1) }); renderFl(); };
+$('flSave').onclick = () => $('ptSave').onclick();
 $('ptSq').onclick = () => { editPts = [{ name: 'A', x: 0, y: 0 }, { name: 'B', x: 2, y: 0 }, { name: 'C', x: 2, y: 2 }, { name: 'D', x: 0, y: 2 }]; renderPts(); };
 
 function renderMk() {
@@ -711,7 +771,7 @@ function renderTracks() {
   const tr = world.tracks.slice().sort((a, b) => (a.coast - b.coast) || a.id - b.id);
   $('tracks').innerHTML = tr.length ? tr.map(t => `<div class="prow"><span class="pd${t.coast ? ' coast' : ''}"></span><b>T${t.id}</b>` +
     `<span class="pv">${t.self ? `carrying ${esc(name(t.self))}${t.seenBy.length ? ' · seen by ' + t.seenBy.map(name).map(esc).join(', ') : ' · not in any camera view'}` : t.coast ? `last seen ${(t.stale / 1000).toFixed(0)} s ago${t.lastBy ? ' by ' + esc(name(t.lastBy)) : ''}` : 'seen by ' + (t.seenBy.map(name).map(esc).join(', ') || '—')}</span>` +
-    `<span class="pp">${t.x.toFixed(1)}, ${t.y.toFixed(1)}</span></div>`).join('') : '<div class="emptyline">Nobody tracked right now.</div>';
+    `<span class="pp">${floorsOf().length > 1 ? esc(floorAt(t.z).name) + ' · ' : ''}${t.x.toFixed(1)}, ${t.y.toFixed(1)}${t.sk3 ? ' · 3D' : ''}</span></div>`).join('') : '<div class="emptyline">Nobody tracked right now.</div>';
 }
 
 // ---------------------------------------------------------------- map
@@ -782,6 +842,7 @@ function draw(now) {
   // cameras
   for (const c of w.cams) {
     if (!c.pose) continue;
+    ctx.globalAlpha = viewFloor != null && floorAt(c.pose.C[2] - 0.9).z !== viewFloor ? 0.25 : 1;
     const [u, v] = W2S(c.pose.C[0], c.pose.C[1]);
     if (c.pose.foot && c.pose.foot.length > 2) { // what this camera covers on the floor
       ctx.fillStyle = rgba(C.cam, 0.10); ctx.strokeStyle = rgba(C.cam, 0.5); ctx.lineWidth = lw;
@@ -800,8 +861,15 @@ function draw(now) {
     ctx.fillText(`h ${c.pose.C[2].toFixed(1)} m`, u + 11 * lw, v + 18 * lw);
   }
   // sight lines, trails, people
+  const multi = floorsOf().length > 1;
   for (const t of w.tracks) {
     const [u, v] = W2S(t.x, t.y);
+    const tf = floorAt(t.z), away = viewFloor != null && tf.z !== viewFloor;
+    ctx.globalAlpha = away ? 0.25 : 1;
+    drawTrack(t, u, v, multi ? ` · ${tf.name}` : '');
+  }
+  ctx.globalAlpha = 1;
+  function drawTrack(t, u, v, ftag) {
     if (opt.lines && !t.coast) for (const cid of t.seenBy) {
       const c = w.cams.find(c => c.id === cid); if (!c || !c.pose) continue;
       const [cu, cv2] = W2S(c.pose.C[0], c.pose.C[1]);
@@ -818,15 +886,15 @@ function draw(now) {
       ctx.strokeStyle = C['person-ring']; ctx.globalAlpha = 0.8; ctx.setLineDash([4 * lw, 4 * lw]); ctx.lineWidth = 1.5 * lw;
       ctx.beginPath(); ctx.arc(u, v, Math.max(10 * lw, (t.unc || 0.5) * view.k), 0, Math.PI * 2); ctx.stroke(); ctx.setLineDash([]);
       ctx.beginPath(); ctx.arc(u, v, 6 * lw, 0, Math.PI * 2); ctx.stroke(); ctx.globalAlpha = 1;
-      ctx.fillStyle = C['map-faint']; ctx.fillText(`T${t.id} · last seen ${(t.stale / 1000).toFixed(0)}s`, u + 11 * lw, v - 9 * lw);
-      continue;
+      ctx.fillStyle = C['map-faint']; ctx.fillText(`T${t.id} · last seen ${(t.stale / 1000).toFixed(0)}s${ftag}`, u + 11 * lw, v - 9 * lw);
+      return;
     }
     const pulse = 0.5 + 0.5 * Math.sin(now / 200);
     ctx.fillStyle = rgba(C.person, 0.14 + 0.14 * pulse); ctx.beginPath(); ctx.arc(u, v, Math.max(10 * lw, t.w / 2 * view.k + 6 * lw), 0, Math.PI * 2); ctx.fill();
     ctx.strokeStyle = C.person; ctx.lineWidth = 2 * lw; ctx.beginPath(); ctx.moveTo(u, v); ctx.lineTo(u + t.vx * view.k, v - t.vy * view.k); ctx.stroke();
     ctx.fillStyle = C.person; ctx.strokeStyle = C['person-ring']; ctx.lineWidth = 1.5 * lw;
     ctx.beginPath(); ctx.arc(u, v, 6 * lw, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-    ctx.fillStyle = C['map-label']; ctx.fillText(t.self ? `T${t.id} · ${(w.cams.find(c => c.id === t.self) || {}).name || 'team'}` : `T${t.id}`, u + 11 * lw, v - 9 * lw);
+    ctx.fillStyle = C['map-label']; ctx.fillText((t.self ? `T${t.id} · ${(w.cams.find(c => c.id === t.self) || {}).name || 'team'}` : `T${t.id}`) + ftag, u + 11 * lw, v - 9 * lw);
   }
 }
 requestAnimationFrame(draw);

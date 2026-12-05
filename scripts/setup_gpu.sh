@@ -23,5 +23,6 @@ if command -v nvidia-smi >/dev/null 2>&1 && [ -z "${SKIP_ENGINES:-}" ]; then
   .venv/bin/pip install -q "onnx>=1.12" "onnxslim" "tensorrt" || echo "TensorRT install failed: the worker will use PyTorch half precision instead."
   .venv/bin/python scripts/build_engines.py || echo "Engine build failed: the worker will use PyTorch half precision instead."
 fi
+node scripts/vendor_fallback.js || echo "Backup detector not saved locally: phones will load it from the internet when the GPU worker is off."
 npm test
 echo; echo "Ready. Start with:  node server.js     then benchmark with:  node scripts/bench.js --cams 4"

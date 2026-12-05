@@ -2,7 +2,7 @@
 // Simulated rooms: checks first alignment from mutual sightings, drift correction and clock offset.
 'use strict';
 const { Aligner, fitRobust } = require('../lib/align');
-const { Fusion } = require('../lib/fusion');
+const { Fusion, embDist } = require('../lib/fusion');
 
 let fails = 0;
 const ok = (cond, msg) => { console.log((cond ? 'PASS ' : 'FAIL ') + msg); if (!cond) fails++; };
@@ -118,6 +118,28 @@ const P2 = (t) => [5 + 1.0 * Math.sin(t / 2500), 1 + 1.5 * Math.cos(t / 3300)];
     if (i > 5 && (r[0].id !== idA || r[1].id !== idB)) swaps++;
   }
   ok(idA !== idB && swaps === 0, `two people crossing 25 cm apart keep their ids (${swaps} swaps)`);
+  // same crossing, same clothes colour, no camera ids (e.g. the camera's tracker lost them) - only the learned
+  // re-identification vectors (emb) tell them apart
+  const unit = (v) => { const n = Math.hypot(...v); return v.map(x => x / n); };
+  const eA = unit(Array.from({ length: 64 }, (_, i) => Math.sin(i * 1.3) + 0.2)), eB = unit(Array.from({ length: 64 }, (_, i) => Math.cos(i * 0.7)));
+  const jit = (e) => unit(e.map(x => x + noise(0.04)));
+  const runCross = (withEmb) => {
+    const h = new Fusion(); let ia = null, ib = null, sw = 0;
+    for (let i = 0; i <= 50; i++) {
+      const t = i * 0.05, now = 9000 + i * 50, a = A(t), b = B(t), same = [30, 40, 30];
+      const items = [{ cls: 'person', x: a[0] + noise(0.15), y: a[1] + noise(0.15), h: 1.7, w: 0.5, app: same, emb: withEmb ? jit(eA) : undefined },
+        { cls: 'person', x: b[0] + noise(0.15), y: b[1] + noise(0.15), h: 1.7, w: 0.5, app: same, emb: withEmb ? jit(eB) : undefined }];
+      const r = h.ingest(i % 2 ? 'camX' : 'camY', i % 3 ? items : items.slice().reverse(), now);
+      const byX = r.slice().sort((p, q) => p.i - q.i);   // in the order sent (every 3rd frame B is sent first)
+      const idOfA = (i % 3 ? byX[0] : byX[1]).id, idOfB = (i % 3 ? byX[1] : byX[0]).id;
+      if (i === 5) { ia = idOfA; ib = idOfB; }
+      if (i > 5 && (idOfA !== ia || idOfB !== ib)) sw++;
+    }
+    return { ok: ia !== ib, sw };
+  };
+  const withE = runCross(true);
+  ok(withE.ok && withE.sw === 0, `look-alike people crossing keep their ids with the re-identification model (${withE.sw} swaps)`);
+  ok(embDist(eA, eA) < 0.01 && embDist(eA, eB) > 0.5, 'learned appearance distance: same person ~0, different people high');
 }
 
 // ---------------------------------------------------------------- 6. walk-around calibration: two walkers, three cameras

@@ -176,6 +176,12 @@
       }
       if (best) { this.align = best; this.alignSource = 'floor points'; }
     }
+    /** Alignment from a world pose found some other way (survey map): R cam<-world, C world, XR pose at the same instant. */
+    alignFromWorld(R, C, Rcx, Cx, source) {
+      if (this.alignSource !== source) this.alignObs = [];
+      this._alignFromMarker({ R, C }, Rcx, Cx);
+      this.alignSource = source;
+    }
     /** Alignment from a marker fix: camWorld (EYE camera) seen at the same instant as XR camera (Rcx, Cx). */
     _alignFromMarker(camWorld, Rcx, Cx) {
       // world <- XR = Rcw^T * Rcx ; constrain to a rotation about Z after the fixed axis swap S

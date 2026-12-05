@@ -127,6 +127,18 @@
 
     // ---------------- detection frames over the WebSocket
     /** Send one JPEG frame for detection. Resolves with the detector reply (or {dropped:true}). */
+    /** Send a picture with a header that is not for detection (survey key image, relocalisation request). */
+    async sendImage(header, blob) {
+      if (!this.ws || this.ws.readyState !== 1) return false;
+      const head = new TextEncoder().encode(JSON.stringify(header));
+      const body = new Uint8Array(await blob.arrayBuffer());
+      const buf = new Uint8Array(4 + head.length + body.length);
+      new DataView(buf.buffer).setUint32(0, head.length, true);
+      buf.set(head, 4); buf.set(body, 4 + head.length);
+      this.ws.send(buf);
+      return true;
+    }
+
     detect(blob, opts = {}) {
       return new Promise((resolve) => {
         const job = { blob, opts, resolve };

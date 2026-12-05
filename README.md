@@ -184,3 +184,21 @@ test/                    node test/geom.test.js ; node test/markers.test.js
 - **Health:** `GET /health`. The detection worker is restarted automatically if it stops.
 
 New files: `lib/align.js` (alignment solver), `test/align.test.js`. Licence note: the detector uses Ultralytics YOLO (AGPL-3.0).
+
+## Survey map, 3D bodies, floors (0.8)
+
+- **Survey map (cameras place themselves).** Dashboard → Calibration → Survey map: pick a phone in AR mode that is already
+  aligned, press **Start walk**, walk slowly through every room pointing it at the walls, then **Finish & build**. After that
+  any camera that sees part of a surveyed wall finds its own position, direction and lens from one picture: no marker, no
+  walker. Needs the detection worker; the map is saved in `data/survey/` (**Clear map** deletes it).
+- **3D bodies.** When two or more cameras see the same person from different sides, their joints are triangulated in 3D. Every
+  phone then draws that person's real body from its own angle (label "3D from 2 cameras"), and their height is measured.
+- **Floors.** Calibration → Floors: one row per floor with its height (e.g. Ground 0, Floor 1 3.2). People on another floor are
+  labelled "↑ 1 floor up" in the x-ray and the map has a floor filter.
+- **Re-identification model (optional).** Put an ONNX person re-ID model (e.g. OSNet exported with torchreid) at
+  `data/models/reid.onnx` (or set `EYE_REID=path`) to tell people apart across cameras by appearance much better than by
+  clothing colour. `EYE_REID_EVERY` (default 4) sets how often each person's vector is recomputed.
+- **No security warning on phones.** `bash scripts/make_certs.sh` (needs mkcert) makes a trusted certificate; each phone installs
+  its authority once from `https://<hub-ip>:8443/ca.crt`. Or set `EYE_CERT` and `EYE_KEY` to your own certificate files.
+- **Backup detector without internet.** `node scripts/vendor_fallback.js` (the setup scripts run it) saves the phone's
+  backup detector (30 MB) on the hub, so phones load it from there.

@@ -93,7 +93,8 @@
       if (!this.cam) return this.hasMarkers() ? 'looking for a marker…' : 'not localized';
       const age = (performance.now() - this.lastFix) / 1000;
       if (this.source === 'markers') return age < 0.5 ? `6DoF via marker #${(this.cam.markerIds || []).join(',')}` : `IMU (marker lost ${age.toFixed(0)}s)`;
-      if (this.fixed) return (this.source === 'auto' ? 'auto-calibrated' : 'calibrated') + ' · fixed';
+      if (this.fixed) return (this.source === 'auto' ? 'auto-calibrated' : this.source === 'reloc' ? 'placed from survey map' : 'calibrated') + ' · fixed';
+      if (this.source === 'reloc') return this.imu ? 'placed from survey map + IMU' : 'placed from survey map';
       if (this.source === 'auto') return this.imu ? 'auto-calibrated + IMU' : 'auto-calibrated';
       return this.imu ? 'manual calib + IMU' : 'manual calib';
     }
@@ -110,7 +111,7 @@
       if (h.length < 3) return;
       const sorted = h.slice().sort((a, b) => a - b), med = sorted[sorted.length >> 1];
       if (sorted[sorted.length - 1] - sorted[0] > 5 || Math.abs(med - this.fov) < 2) return;   // not settled, or already right
-      this.fov = med;
+      this.fov = med; this.fovKnown = true;
       this.onFov && this.onFov(med);
     }
 

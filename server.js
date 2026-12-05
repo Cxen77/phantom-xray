@@ -10,6 +10,7 @@ const os = require('os');
 const { execFileSync, spawn } = require('child_process');
 const VERSION = require('./package.json').version;
 const WS = require('./lib/ws');
+const { cleanCam, cleanKp } = require('./lib/skeleton3d');
 const { Fusion } = require('./lib/fusion');
 const { AutoCalSolver } = require('./lib/autocal');
 const { Aligner } = require('./lib/align');
@@ -59,6 +60,13 @@ function lanIPs() {
 
 // ---------------------------------------------------------------- TLS (self-signed)
 function ensureCert() {
+  // a trusted certificate if you provide one (EYE_CERT + EYE_KEY, or certs/custom/ from scripts/make_certs.sh with
+  // mkcert): phones then open the camera page with no security warning once they trust its authority
+  const ck = process.env.EYE_KEY || path.join(CERTS, 'custom', 'key.pem'), cc = process.env.EYE_CERT || path.join(CERTS, 'custom', 'cert.pem');
+  if (fs.existsSync(ck) && fs.existsSync(cc)) {
+    console.log(`  HTTPS: using your certificate ${path.relative(ROOT, cc) || cc}`);
+    return { key: fs.readFileSync(ck), cert: fs.readFileSync(cc), custom: true };
+  }
   const key = path.join(CERTS, 'key.pem'), cert = path.join(CERTS, 'cert.pem'), meta = path.join(CERTS, 'ips.txt');
   const ips = lanIPs().map(x => x.ip).sort().join(',');
   const fresh = fs.existsSync(key) && fs.existsSync(cert) && fs.existsSync(meta) && fs.readFileSync(meta, 'utf8') === ips;
@@ -97,7 +105,7 @@ function handler(req, res) {
       tunnel: !/^(localhost|127\.|10\.|192\.168\.|172\.)/.test(host) && !ips.some(x => x.ip === host),
       public: ngrok.url, ngrok: ngrok.status, ngrokMsg: ngrok.msg, sim: simEnabled,
       gpu: { status: gpu.status, ready: gpu.ready, device: gpu.device, ms: gpu.ms },
-      layout, version: VERSION, recording: recorder.status(),
+      layout, version: VERSION, recording: recorder.status(), survey: { frames: survey.frames, points: survey.points, built: survey.built },
       token: allowed(req) && !OPEN ? TOKEN : undefined, authed: allowed(req),
     };
     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
@@ -138,12 +146,20 @@ function handler(req, res) {
     });
     return;
   }
+  if (url === '/ca.pem' || url === '/ca.crt') {   // the mkcert authority, for phones to trust (only exists if you made one)
+    const ca = path.join(CERTS, 'custom', 'rootCA.pem');
+    if (!fs.existsSync(ca)) { res.writeHead(404, { 'Content-Type': 'text/plain' }); return res.end('No certificate authority here: run scripts/make_certs.sh on the hub first.'); }
+    res.writeHead(200, { 'Content-Type': url.endsWith('.crt') ? 'application/x-x509-ca-cert' : 'application/x-pem-file', 'Content-Disposition': 'attachment; filename="eye-hub-ca' + path.extname(url) + '"' });
+    return res.end(fs.readFileSync(ca));
+  }
   url = ROUTES[url] || url;
   const file = path.normalize(path.join(PUB, url));
   if (!file.startsWith(PUB)) { res.writeHead(403); return res.end(); }
   fs.readFile(file, (err, buf) => {
     if (err) { res.writeHead(404, { 'Content-Type': 'text/plain' }); return res.end('not found'); }
-    res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-store, max-age=0',
+    // large files that never change (backup detector models, fonts) may be cached by phones; app pages may not
+    const fixed = url.startsWith('/vendor/') || url.startsWith('/fonts/');
+    res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'Cache-Control': fixed ? 'public, max-age=604800' : 'no-store, max-age=0',
       'Permissions-Policy': 'camera=(self), accelerometer=(self), gyroscope=(self)' });
     res.end(buf);
   });
@@ -152,16 +168,17 @@ function handler(req, res) {
 // ---------------------------------------------------------------- detection worker link
 // One pool of kept-alive connections to the Python worker (no new TCP connection per frame).
 const workerAgent = new http.Agent({ keepAlive: true, maxSockets: 32, keepAliveMsecs: 5000 });
-function workerDetect(query, buf) {
+function workerDetect(query, buf) { return workerCall('/detect' + query, buf, 8000); }
+function workerCall(pathq, buf, deadline) {
   // Always settles: a reply, an error, or the deadline. A per-request socket timeout is NOT used: with a
   // kept-alive pool it can fire later on a socket that a newer request is already using.
   return new Promise((resolve) => {
     let done = false, pr = null;
     const finish = (j) => { if (done) return; done = true; clearTimeout(timer); resolve(j); };
     const fail = (why) => finish({ ready: false, dets: [], error: why });
-    const timer = setTimeout(() => { fail('detector timeout'); if (pr) pr.destroy(); }, 8000);
+    const timer = setTimeout(() => { fail('detector timeout'); if (pr) pr.destroy(); }, deadline);
     pr = http.request({
-      hostname: '127.0.0.1', port: GPU_PORT, path: '/detect' + query, method: 'POST', agent: workerAgent,
+      hostname: '127.0.0.1', port: GPU_PORT, path: pathq, method: 'POST', agent: workerAgent,
       headers: { 'Content-Type': 'application/octet-stream', 'Content-Length': buf.length },
     }, (pRes) => {
       const parts = [];
@@ -187,6 +204,7 @@ function onFrame(c, buf) {
   if (hl > 4096 || 4 + hl > buf.length) return;
   let h; try { h = JSON.parse(buf.subarray(4, 4 + hl).toString('utf8')); } catch (e) { return; }
   const jpeg = buf.subarray(4 + hl);
+  if (h.kind === 'survey' || h.kind === 'reloc') return onSurveyFrame(c, h, jpeg);
   const seq = +h.seq || 0;
   const up = isFinite(h.ts) ? tArr - h.ts : NaN;
   if (recorder.on) recorder.frame(c.id, seq, jpeg, h);
@@ -206,7 +224,14 @@ function onFrame(c, buf) {
 // LIVE layout = only what you entered for the real world (saved). SIM layout = simulator walls/markers (memory only,
 // never saved, never sent to real cameras or shown on the live map).
 const LAYOUT_FILE = path.join(DATA, 'layout-live.json');
-const EMPTY_LAYOUT = () => ({ points: [], walls: [], markers: [] });
+const EMPTY_LAYOUT = () => ({ points: [], walls: [], markers: [], floors: [{ name: 'Ground', z: 0 }] });
+/** Highest floor at or below height z (metres). */
+function floorUnder(z) {
+  const fs_ = (layout.floors && layout.floors.length ? layout.floors : [{ z: 0 }]).map(f => f.z).sort((a, b) => a - b);
+  let best = fs_[0];
+  for (const f of fs_) if (f <= z + 0.3) best = f;
+  return best;
+}
 let layout = EMPTY_LAYOUT();
 try { layout = Object.assign(EMPTY_LAYOUT(), JSON.parse(fs.readFileSync(LAYOUT_FILE, 'utf8'))); } catch (e) {}
 let simLayout = EMPTY_LAYOUT();
@@ -219,6 +244,7 @@ function sendLayouts() {
 function broadcastViewers(obj) { for (const c of clients.values()) if (c.role === 'viewer' && !c.sim) send(c, obj); }
 
 const fusion = new Fusion();
+fusion.setFloors((layout.floors || []).map(f => f.z));
 const stats = new Stats(400);
 const recorder = new Recorder(path.join(DATA, 'sessions'));
 if (process.env.EYE_RECORD === '1') console.log('  recording session -> ' + recorder.start({ layout }));
@@ -286,6 +312,12 @@ function autocalApply(how) {
   autocal.active = false; broadcast({ type: 'autocal', action: 'stop' });
   broadcast({ type: 'autocal-status', active: false, applied: true, origin: r.origin, status: r.status, solved: Object.keys(r.results) });
 }
+/** Floors of the building: [{name, z}] lowest first; at least the ground floor. */
+function cleanFloors(f) {
+  const out = (Array.isArray(f) ? f : []).slice(0, 12).map((x, i) => ({ name: String((x && x.name) || 'Floor ' + i).slice(0, 20), z: num(+(x && x.z), -50, 300, 0) }))
+    .sort((a, b) => a.z - b.z).filter((x, i, a) => i === 0 || x.z - a[i - 1].z > 1.5);
+  return out.length ? out : [{ name: 'Ground', z: 0 }];
+}
 /** Keep what a camera sends within sane bounds before it is stored or re-broadcast. */
 const num = (v, lo, hi, d) => (typeof v === 'number' && isFinite(v)) ? Math.max(lo, Math.min(hi, v)) : d;
 function cleanItems(items) {
@@ -297,7 +329,9 @@ function cleanItems(items) {
       dist: num(d.dist, 0, 200, undefined), ux: num(d.ux, -1, 1, undefined), uy: num(d.uy, -1, 1, undefined), sigR: num(d.sigR, 0, 5, undefined), sigT: num(d.sigT, 0, 5, undefined),
       tid: Number.isInteger(d.tid) ? d.tid : undefined,
       app: Array.isArray(d.app) && d.app.length <= 48 && d.app.every(v => typeof v === 'number' && isFinite(v)) ? d.app : undefined,
-      kp: Array.isArray(d.kp) && d.kp.length <= 17 ? d.kp : null, ol: Array.isArray(d.ol) && d.ol.length <= 96 ? d.ol : null });
+      emb: Array.isArray(d.emb) && d.emb.length === 64 && d.emb.every(v => typeof v === 'number' && isFinite(v)) ? d.emb : undefined,
+      kp: Array.isArray(d.kp) && d.kp.length <= 17 ? d.kp : null, ol: Array.isArray(d.ol) && d.ol.length <= 96 ? d.ol : null,
+      kpi: cleanKp(d.kpi) || undefined, z: num(d.z, -50, 300, 0) });
   }
   return out;
 }
@@ -343,7 +377,8 @@ function onConnection(ws, req) {
         c.id = id; c.role = m.role === 'camera' ? 'camera' : 'viewer'; c.name = String(m.name || id).slice(0, 32); c.sim = !!m.sim;
         clients.set(id, c);
         send(c, { type: 'welcome', id, layout: layoutFor(c), cams: camList(), sim: simEnabled });
-        if (c.role === 'viewer') send(c, { type: 'sim-layout', layout: simEnabled ? simLayout : null });
+        if (c.role === 'viewer') { send(c, { type: 'sim-layout', layout: simEnabled ? simLayout : null }); send(c, surveyStatus()); }
+        else send(c, { type: 'map-ready', ready: survey.built });
         console.log(`+ ${c.role} ${c.name} (${id}) from ${c.ip}`);
         broadcast({ type: 'peers', cams: camList() });
         break;
@@ -360,7 +395,10 @@ function onConnection(ws, req) {
           const loc = Array.isArray(m.loc) && isFinite(m.loc[0]) && isFinite(m.loc[1]) ? m.loc : null;
           aligner.setCam(c.id, { anchor: c.anchor, aligned: !!C }, now);
           aligner.self(c.id, tp, c.worn ? C : null, c.worn ? loc : null);
-          if (C && c.worn) { fusion.ingestSelf(c.id, C[0], C[1], tp); scheduleWorld(); }   // the wearer is on the map even if nobody sees them
+          if (C && c.worn) {   // the wearer is on the map even if nobody sees them; their floor from the device height
+            const fz = floorUnder(isFinite(C[2]) ? C[2] - 0.5 : 0);
+            fusion.ingestSelf(c.id, C[0], C[1], tp, 1.7, fz); scheduleWorld();
+          }   // the wearer is on the map even if nobody sees them
         }
         if (c.ar && !c.pose && !c.wasAligned && !c.sim && !layout.markers.length && !layout.points.length && !c.arOriginSent) {
           const anyCal = [...clients.values()].some(x => x.role === 'camera' && !x.sim && (x.pose || x.wasAligned));
@@ -384,7 +422,7 @@ function onConnection(ws, req) {
           stats.add('capture_to_hub', now - capT);
           const items = cleanItems(m.items);
           const capS = capT + (c.sim ? 0 : aligner.skew(c.id));     // this camera's clock offset, learnt from motion
-          for (const a of fusion.ingest(c.id, items, capS)) {
+          for (const a of fusion.ingest(c.id, items, capS, cleanCam(m.cam))) {
             const it = items[a.i];
             if (!c.sim && it && it.cls === 'person' && (it.dist || 0) < 15) aligner.observe(c.id, a.id, it.x, it.y, capS);
           }
@@ -407,9 +445,10 @@ function onConnection(ws, req) {
           const L = { points: m.layout.points.slice(0, 16).map(p => ({ name: String(p.name).slice(0, 4), x: +p.x || 0, y: +p.y || 0 })),
             walls: Array.isArray(m.layout.walls) ? m.layout.walls.slice(0, 64).map(w => w.slice(0, 4).map(Number)) : [],
             markers: Array.isArray(m.layout.markers) ? m.layout.markers.slice(0, 30).map(k => ({ id: Math.max(0, Math.min(29, Math.round(+k.id) || 0)),
-              x: +k.x || 0, y: +k.y || 0, z: +k.z || 0, yaw: +k.yaw || 0, mount: k.mount === 'floor' ? 'floor' : 'wall', size: Math.max(0.05, +k.size || 0.15) })) : [] };
+              x: +k.x || 0, y: +k.y || 0, z: +k.z || 0, yaw: +k.yaw || 0, mount: k.mount === 'floor' ? 'floor' : 'wall', size: Math.max(0.05, +k.size || 0.15) })) : [],
+            floors: cleanFloors(m.layout.floors) };
           if (c.sim) { if (simEnabled) simLayout = L; }   // simulator walls never touch the live map
-          else { layout = L; saveLayout(); }
+          else { layout = L; saveLayout(); fusion.setFloors(L.floors.map(f => f.z)); }
           sendLayouts();
         }
         break;
@@ -448,6 +487,9 @@ function onConnection(ws, req) {
         console.log(`  recording ${recorder.on ? 'ON -> ' + recorder.dir : 'OFF'}`);
         broadcastViewers({ type: 'recording', ...recorder.status() });
         break;
+      case 'survey':
+        if (c.role === 'viewer' && !c.sim) surveyCommand(m);
+        break;
       case 'stats-reset':
         if (c.role === 'viewer') stats.reset();
         break;
@@ -465,12 +507,73 @@ function onConnection(ws, req) {
       fusion.removeCamera(c.id);
       bgAutocal.cams.delete(c.id); aligner.forget(c.id);
       if (arOriginId === c.id) arOriginId = null;
+      if (survey.collecting === c.id) { survey.collecting = null; broadcastViewers(surveyStatus()); }
       if (![...clients.values()].some(x => x.role === 'camera' && !x.sim && (x.pose || x.wasAligned))) bgAutocal.reset();
       console.log(`- ${c.role} ${c.name} (${c.id}) · ${ws.closeReason || 'closed'}`);
       broadcast({ type: 'peers', cams: camList() });
       broadcast({ type: 'signal-gone', id: c.id });
     }
   });
+}
+
+// ---------------------------------------------------------------- survey map + relocalisation (worker side: survey.py)
+const survey = { frames: 0, points: 0, built: false, collecting: null, busy: false, lastBuild: null };
+const nums = (a, n) => Array.isArray(a) && a.length === n && a.every(v => typeof v === 'number' && isFinite(v)) ? a : null;
+function surveyStatus() {
+  return { type: 'survey-status', frames: survey.frames, points: survey.points, built: survey.built, collecting: survey.collecting,
+    collectingName: survey.collecting && clients.get(survey.collecting) ? clients.get(survey.collecting).name : null, busy: survey.busy,
+    available: gpu.status !== 'off' && gpu.status !== 'missing' && gpu.status !== 'error', lastBuild: survey.lastBuild };
+}
+function onSurveyFrame(c, h, jpeg) {
+  if (gpu.status === 'off' || gpu.status === 'missing') { if (h.kind === 'reloc') send(c, { type: 'reloc-result', req: h.req, error: 'no worker' }); return; }
+  const K = nums(h.K, 4), q = [];
+  if (K) q.push('K=' + K.map(v => v.toFixed(3)).join(','));
+  if (h.kind === 'survey') {
+    const R = nums(h.R, 9), C = nums(h.C, 3);
+    if (survey.collecting !== c.id || !K || !R || !C) return;
+    q.push('R=' + R.map(v => v.toFixed(6)).join(','), 'C=' + C.map(v => v.toFixed(4)).join(','));
+    workerCall('/survey/frame?' + q.join('&'), jpeg, 15000).then((j) => {
+      if (isFinite(j.frames)) { survey.frames = j.frames; survey.points = j.points ?? survey.points; }
+      send(c, { type: 'survey-ack', frames: survey.frames, added: j.points || 0, features: j.features || 0, error: j.error });
+      broadcastViewers(surveyStatus());
+    });
+    return;
+  }
+  if (isFinite(h.fov) && h.fov > 20 && h.fov < 140) q.push('fov=' + (+h.fov).toFixed(1));
+  workerCall('/reloc?' + q.join('&'), jpeg, 15000).then((j) => {
+    stats.add('reloc_ms', j.ms);
+    send(c, { type: 'reloc-result', req: h.req, ...j });
+    if (!j.error) console.log(`  ${c.name} placed from the survey map (${j.inliers} matches, lens ${j.fov ? j.fov.toFixed(0) + '°' : 'known'})`);
+  });
+}
+async function surveyCommand(m) {
+  if (m.action === 'start') {
+    const cam = clients.get(m.cam);
+    if (!cam || cam.role !== 'camera' || !cam.ar) return;
+    if (survey.collecting && survey.collecting !== cam.id) { const old = clients.get(survey.collecting); if (old) send(old, { type: 'survey', on: false }); }
+    survey.collecting = cam.id; send(cam, { type: 'survey', on: true });
+    console.log(`  survey walk started on ${cam.name}`);
+  } else if (m.action === 'stop' || m.action === 'build') {
+    const cam = survey.collecting && clients.get(survey.collecting);
+    if (cam) send(cam, { type: 'survey', on: false });
+    survey.collecting = null;
+    if (m.action === 'build') {
+      survey.busy = true; broadcastViewers(surveyStatus());
+      const j = await workerCall('/survey/build', Buffer.alloc(0), 120000);
+      survey.busy = false;
+      if (isFinite(j.points)) { survey.points = j.points; survey.frames = j.frames; survey.built = j.points > 0; survey.lastBuild = j; }
+      console.log(`  survey map built: ${j.points} points from ${j.frames} key images (${j.secs} s)`);
+      broadcast({ type: 'map-ready', ready: survey.built });
+    }
+  } else if (m.action === 'clear') {
+    const cam = survey.collecting && clients.get(survey.collecting);
+    if (cam) send(cam, { type: 'survey', on: false });
+    survey.collecting = null;
+    await workerCall('/survey/clear', Buffer.alloc(0), 10000);
+    Object.assign(survey, { frames: 0, points: 0, built: false, lastBuild: null });
+    broadcast({ type: 'map-ready', ready: false });
+  }
+  broadcastViewers(surveyStatus());
 }
 
 // ---------------------------------------------------------------- world broadcast
@@ -568,6 +671,11 @@ async function pollGpu() {
     gpu.device = j.device || '';
     gpu.ms = +(j.ms_ema || 0).toFixed(1);
     gpu.status = gpu.ready ? 'ready' : (j.error ? 'error' : 'loading');
+    if (j.survey && !survey.busy) {
+      const was = survey.built;
+      survey.frames = j.survey.frames; survey.points = j.survey.points; survey.built = !!j.survey.built && j.survey.points > 0;
+      if (was !== survey.built) broadcast({ type: 'map-ready', ready: survey.built });
+    }
     if (gpu.ready && !gpu.printed) {
       gpu.printed = true;
       console.log(`  ⚡ GPU YOLO worker READY on ${gpu.device} (YOLO11-seg + YOLO11-pose)`);

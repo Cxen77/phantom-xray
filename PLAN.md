@@ -76,13 +76,22 @@ Built and covered by simulated tests (`npm test`, `test/worker_test.py`). **Not 
 | 4.1 Hidden decided in the image | X-ray is not drawn when one of my own detections covers the figure | — |
 | 5 Hardening | Join token in the QR link, per-connection rate and size limits, input cleaning, `/health`, worker auto-restart (max 4 in 2 min), QR + fonts shipped locally | hub test |
 
-**Still open (not built):**
-- **Survey walk + server relocalisation (Phase 2.1–2.2).** A camera that never sees a marker, a shared person or its own wearer being seen still cannot place itself. Needs the GPU laptop to build and test (SuperPoint/LightGlue or MASt3R).
-- **True 3D skeletons (3.6, 4.3)** and **floors/stairs (2b.3)**: positions are still on one flat floor.
-- **UWB ranging and a native app (2b.7, 2b.8)**: hardware / platform decisions.
-- **OSNet appearance model**; the colour signature is weaker under different lighting per camera.
-- **Certificates**: phones still see the self-signed warning (use mkcert or the ngrok link).
-- **On-device fallback detector** still loads its libraries from the internet.
+### Round 4 (2026-12-05) — the items that were still open
+Built on the Mac and covered by simulated tests. **Not yet run with real phones or an NVIDIA GPU.**
+
+| Item | What now exists | Simulated result |
+|---|---|---|
+| 2.1–2.2 Survey walk + relocalisation | `survey.py` in the worker: an aligned AR phone walks the building once and sends key images with their poses; matching wall features are triangulated into a 3D point map (SIFT, CPU). Any camera then finds its position, direction **and lens angle** from one picture (PnP + RANSAC). Dashboard: Calibration → Survey map. Map saved in `data/survey/`. | 12 key images → 32 k map points on the walls (0.4 cm off); 3 new cameras with unknown lenses placed to 0.3 cm / 0.03° / exact lens, 0.7–1 s each; a picture of another place is rejected |
+| 3.6 / 4.3 True 3D skeletons | `lib/skeleton3d.js`: phones send each joint's image position and their camera; when 2+ cameras see a person every joint is triangulated (bad joints outvoted, bone lengths checked). Every phone draws the real 3D body from its own angle ("3D from 2 cameras"); the person's height is measured | 17 joints, 1.4 cm mean error; height 1.83 m vs 1.78 true; simulator shows 3D bodies |
+| 2b.3 Floors | Floors list in the layout (Calibration → Floors). Cameras place people on their own floor; wearers by device height; 3D skeletons by where the feet are. People on different floors are never merged; x-ray says "↑ 1 floor up"; the map has a floor filter | all floor tests pass |
+| OSNet appearance | Optional: put an ONNX re-ID model (e.g. OSNet exported with torchreid) at `data/models/reid.onnx`; the worker sends a 64-number vector per person and the hub matches on it (and refuses to merge clearly different people). No model = colour signature as before | look-alike people crossing with no camera ids: 0 swaps |
+| Certificates | Your own certificate is used when present (`EYE_CERT`/`EYE_KEY` or `certs/custom/`); `scripts/make_certs.sh` makes one with mkcert; phones install the authority from `/ca.crt` | — |
+| Backup detector offline | `scripts/vendor_fallback.js` (run by the setup scripts) saves TensorFlow.js + the 3 models (30 MB) on the hub; phones load them from there. Also fixed: BodyPix was loaded from an address that no longer exists and under the wrong name, so the backup outline never worked | headless Chrome: all 3 models load from the hub, 0 internet requests |
+
+**Still open:**
+- **UWB ranging between helmets (2b.7)** and **a native app (2b.8)**: these need hardware and a platform decision (which UWB module, iOS/Android app). Nothing to build until those are chosen.
+- **Learned features for the survey map** (SuperPoint + LightGlue / MASt3R): SIFT works on textured walls; plain painted walls need the learned matcher — try on the GPU laptop if relocalisation fails on real walls.
+- **An OSNet ONNX file** is not included (weights are published as PyTorch files on third-party mirrors); export one with torchreid and place it as above.
 - **Licence**: Ultralytics YOLO is AGPL-3.0; a closed or commercial product needs their licence or another model.
 
 ### Next test on the GPU laptop
@@ -91,6 +100,9 @@ Built and covered by simulated tests (`npm test`, `test/worker_test.py`). **Not 
 3. Calibration check: one phone on a tripod with **Fixed camera** on and a printed marker in view (anchor); a second phone in
    **AR mode** carried by a person who walks through the first phone's view. It should say "Another camera saw you — aligned"
    within about 10 s, and "drift fixes" should appear in its status line over time. Tape 6 points on the floor and note the error.
+   Survey check: Calibration → Survey map → pick the AR phone → Start walk; walk every room slowly (2–3 min) → Finish & build.
+   Then open a new phone in normal camera mode with no marker: it should say "Placed from the survey map". Note its error.
+   3D check: two phones seeing the same person from ~90° apart; a third phone behind a wall should show "3D from 2 cameras".
 4. Two to four phones on the same Wi-Fi; press **Record session** on the dashboard; walk through the views for 2–3 minutes; note the
    dashboard latency panel (especially **e2e**). Copy the `data/sessions/<time>` folder back for replay on the Mac.
 

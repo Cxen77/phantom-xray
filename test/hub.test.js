@@ -69,10 +69,21 @@ async function integration() {
   await wsStress();
   const GPU_PORT = 18765 + Math.floor(Math.random() * 500), HTTP_PORT = GPU_PORT + 1000, HTTPS_PORT = GPU_PORT + 2000;
   let detectCalls = 0;
+  const surveyCalls = [];
+  const fakeSurvey = { frames: 0, points: 0, built: false };
   const fake = http.createServer((req, res) => {
-    if (req.url === '/health') { res.end(JSON.stringify({ ready: true, device: 'fake', ms_ema: 1 })); return; }
+    if (req.url === '/health') { res.end(JSON.stringify({ ready: true, device: 'fake', ms_ema: 1, survey: fakeSurvey })); return; }
     const parts = []; req.on('data', d => parts.push(d));
     req.on('end', () => {
+      const u = new URL(req.url, 'http://x');
+      if (u.pathname !== '/detect') {
+        surveyCalls.push({ path: u.pathname, q: Object.fromEntries(u.searchParams), len: Buffer.concat(parts).length });
+        if (u.pathname === '/survey/frame') { fakeSurvey.frames++; res.end(JSON.stringify({ features: 900, points: 300, ...fakeSurvey })); }
+        else if (u.pathname === '/survey/build') { fakeSurvey.points = 4000; fakeSurvey.built = true; res.end(JSON.stringify({ frames: fakeSurvey.frames, pairs: 3, points: 4000, secs: 0.1 })); }
+        else if (u.pathname === '/reloc') res.end(JSON.stringify({ R: [[1, 0, 0], [0, 1, 0], [0, 0, 1]], C: [1, 2, 1.5], fov: 70, K: [400, 400, 320, 240], inliers: 120, rms: 0.8, matches: 130, ms: 40, w: 640, h: 480 }));
+        else res.end('{}');
+        return;
+      }
       detectCalls++;
       const body = Buffer.concat(parts);
       res.end(JSON.stringify({ ready: true, device: 'fake', w: 640, h: 360, ms: 2, batch: 1, seg: true, timing: { queue: 0.1, decode: 0.5, infer: 2, post: 0.3 },
@@ -150,6 +161,35 @@ async function integration() {
     cam.send(JSON.stringify({ type: 'dets', t: 'x', items: [{ x: 'a' }, null, { cls: 'person', x: 1e9, y: 0 }, { cls: 'person', x: 1, y: 3, kp: new Array(500).fill([0, 0, 0]) }] }));
     cam.send('{not json'); await sleep(80);
     ok(await fetch(`http://127.0.0.1:${HTTP_PORT}/health`).then(r => r.ok), 'junk input is ignored');
+    // survey walk: the dashboard picks the AR phone, its key images reach the worker with their pose, the map is built,
+    // and then another camera asks where it is and gets the answer back
+    const frameOf = (h, n) => { const hd = Buffer.from(JSON.stringify(h)); const b = Buffer.alloc(4 + hd.length + n, 1); b.writeUInt32LE(hd.length, 0); hd.copy(b, 4); return b; };
+    const K = [400, 400, 320, 240], R = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+    ar.msgs.length = 0;
+    ar.send(frameOf({ kind: 'survey', K, R, C: [0, 0, 1.4] }, 3000)); await sleep(80);
+    ok(!surveyCalls.length, 'key images are ignored unless a survey walk was started');
+    viewer.send(JSON.stringify({ type: 'survey', action: 'start', cam: 'arT' })); await sleep(80);
+    ok(ar.msgs.some(m => m.type === 'survey' && m.on), 'the chosen AR phone is told to start the survey walk');
+    for (let k = 0; k < 3; k++) { ar.send(frameOf({ kind: 'survey', K, R, C: [k * 0.4, 0, 1.4] }, 3000)); await sleep(60); }
+    const fr = surveyCalls.filter(c => c.path === '/survey/frame');
+    ok(fr.length === 3 && fr[2].len === 3000 && fr[2].q.C.startsWith('0.8000,') && fr[2].q.K === '400.000,400.000,320.000,240.000',
+      `key images reach the worker with their pose (${fr.length})`);
+    ok(ar.msgs.filter(m => m.type === 'survey-ack').length === 3, 'the survey phone gets a reply for each key image');
+    viewer.msgs.length = 0; cam.msgs.length = 0;
+    viewer.send(JSON.stringify({ type: 'survey', action: 'build' }));
+    let st2 = null;
+    for (let i = 0; i < 30; i++) { await sleep(30); st2 = viewer.msgs.filter(m => m.type === 'survey-status').pop(); if (st2 && st2.built) break; }
+    ok(st2 && st2.built && st2.points === 4000 && !st2.collecting, 'finishing the walk builds the map and the dashboard shows it');
+    ok(cam.msgs.some(m => m.type === 'map-ready' && m.ready), 'cameras are told a survey map exists');
+    cam.send(frameOf({ kind: 'reloc', req: 7, fov: 68 }, 4000));
+    let rr = null;
+    for (let i = 0; i < 30 && !rr; i++) { await sleep(25); rr = cam.msgs.find(m => m.type === 'reloc-result'); }
+    ok(rr && rr.req === 7 && rr.C[1] === 2 && rr.inliers === 120 && surveyCalls.find(c => c.path === '/reloc').q.fov === '68.0',
+      'a camera asks the map where it is and gets its pose back');
+    viewer.send(JSON.stringify({ type: 'survey', action: 'start', cam: 'camT' })); await sleep(60);
+    ok(!cam.msgs.some(m => m.type === 'survey' && m.on), 'a phone that is not in AR mode cannot be the survey phone');
+    cam.send(JSON.stringify({ type: 'survey', action: 'clear' })); await sleep(60);
+    ok(!surveyCalls.some(c => c.path === '/survey/clear'), 'cameras cannot clear the survey map (dashboard only)');
     ar.close();
     cam.close(); viewer.close();
   } finally {

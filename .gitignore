@@ -11,3 +11,4 @@ Thumbs.db
 Claude outputs/
 .env
 *.engine
+public/vendor/tfjs/

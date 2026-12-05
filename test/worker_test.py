@@ -4,6 +4,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import cv2  # noqa: E402
 import numpy as np  # noqa: E402
 import gpu_worker as W  # noqa: E402
 
@@ -141,6 +142,43 @@ a0, a1 = two[0]["app"], two[1]["app"]
 ok(two[0]["tid"] != two[1]["tid"] and a0 and a1 and len(a0) == 24 and sum(min(u, v) for u, v in zip(a0, a1)) < 20,
    "two people get different ids and clearly different colour signatures")
 ok(W.build_dets(PoseRes(Boxes([[150, 95, 250, 400]], [0.2]), [kpA]), None, H, 0.35, False, True, W.CamState(), now) == [], "a weak detection alone still starts nothing")
+
+# 7. optional learned re-identification model (ONNX): a tiny stand-in network exported here checks the plumbing
+try:
+    import tempfile
+    import torch
+    torch.manual_seed(0)
+    net = torch.nn.Sequential(torch.nn.Conv2d(3, 16, 4, stride=4), torch.nn.ReLU(), torch.nn.AvgPool2d((16, 8)), torch.nn.Flatten(),
+                              torch.nn.Linear(256, 256))
+    onnx_path = os.path.join(tempfile.mkdtemp(), "reid.onnx")
+    import contextlib, io
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+      torch.onnx.export(net.eval(), torch.zeros(1, 3, 256, 128), onnx_path, input_names=["x"], output_names=["f"],
+                        dynamic_axes={"x": {0: "n"}, "f": {0: "n"}}, dynamo=False)
+    have_torch = True
+except Exception as exc:   # torch / onnx exporter missing: skip, the worker runs without a re-ID model
+    print(f"SKIP re-identification test ({exc})")
+    have_torch = False
+if have_torch:
+    W.REID = W.ReID(onnx_path)
+    cam7 = W.CamState()
+    rng = np.random.default_rng(5)
+    img7 = rng.integers(0, 255, (480, 640, 3), dtype=np.uint8)
+    img7[:, :320] = cv2.GaussianBlur(img7[:, :320], (0, 0), 6)       # the two people look different
+    seq = []
+    for k in range(6):
+        cam7.n = k
+        dd = W.build_dets(PoseRes(Boxes([[60, 95, 160, 400], [420, 95, 520, 400]], [0.8, 0.8]), [standing_kp(110, 100, 300), standing_kp(470, 100, 300)]),
+                          None, H, 0.35, False, False, cam7, t6 + 1 + k * 0.05, img7)
+        seq.append(dd)
+    e0, e1 = np.array(seq[-1][0]["emb"]), np.array(seq[-1][1]["emb"])
+    first = np.array(seq[0][0]["emb"])
+    ok(len(e0) == 64 and abs(np.linalg.norm(e0) - 1) < 0.01, "re-ID model gives each person a 64-number unit vector")
+    ok(float(e0 @ first) > 0.99 and float(e0 @ e1) < float(e0 @ first) - 0.02, f"same person keeps the same vector, the other person differs (same {e0 @ first:.3f}, other {e0 @ e1:.3f})")
+    ok(len(cam7.emb) == 2, "vectors are cached per camera track and reused between recomputations")
+    W.REID = None
+    ok("emb" not in W.build_dets(PoseRes(Boxes([[60, 95, 160, 400]], [0.8]), [standing_kp(110, 100, 300)]), None, H, 0.35, False, False, W.CamState(), t6, img7)[0],
+       "without a re-ID model no vector is sent (colour signature only)")
 
 print(f"\n{fails} FAILED" if fails else "\nall worker tests passed")
 sys.exit(1 if fails else 0)

@@ -160,6 +160,19 @@ async function common() {
     for (const t of w.tracks || []) if (!t.coast && isFinite(t.tm) && t.seenBy.some(c => c !== id) && e2eSamples.length < 50) e2eSamples.push(+(w.rx - t.tm).toFixed(1));
   });
   client.on('lost', (cid) => { if (cid === pipCam) closePip(); });
+  client.on('map-ready', (m) => { mapReady = !!m.ready; });
+  client.on('survey', (m) => {
+    surveyOn = !!m.on && mode === 'xr'; lastKey = null;
+    if (m.on && mode !== 'xr') toast('Survey needs AR mode on this phone.', 4000);
+    else toast(m.on ? 'Survey walk: walk slowly through every room, pointing the phone at the walls. Keep this phone aligned.' : 'Survey walk finished.', 6000);
+  });
+  client.on('survey-ack', (m) => { surveyFrames = m.frames || surveyFrames; });
+  client.on('reloc-result', onReloc);
+  setInterval(() => {   // video mode: ask the survey map where this camera is
+    const now = performance.now();
+    if (mode === 'video' && vid.readyState >= 2 && relocDue(now))
+      requestReloc(vid, vid.videoWidth, vid.videoHeight, { kind: 'video', fov: tracker.fovKnown ? S.fov : undefined, ori: tracker.ori ? { ...tracker.ori } : null });
+  }, 1000);
   client.on('denied', (m) => { client.stopped = true; toast(m.why || 'Not allowed to join', 15000); });
   client.on('align-correct', (m) => {   // the hub measured a small drift of this device against the shared map
     if (!isFinite(m.dtheta) || !isFinite(m.dx) || !isFinite(m.dy)) return;
@@ -206,6 +219,65 @@ const capCtx = capCanvas.getContext('2d');
 let gpuReady = false, gpuDevice = '', gpuOffline = false, gpuMs = 0;
 const DET_MAX_SIDE = 640, DET_JPEG_Q = 0.8;   // frame size/quality sent to the detector
 let driftFixes = 0;
+// survey map: an aligned AR phone walks the building once; afterwards any camera can place itself from one picture
+let mapReady = false, surveyOn = false, surveyFrames = 0, lastKey = null, keyBusy = false;
+let relocBusy = false, lastReloc = 0, relocReq = 0;
+const relocPending = new Map();
+const shotCanvas = document.createElement('canvas'), shotCtx = shotCanvas.getContext('2d');
+/** JPEG of a frame (video or canvas), longest side at most maxSide. Returns {blob, w, h}. */
+async function snapshot(src, sw, sh, maxSide, q = 0.85) {
+  const s = Math.min(1, maxSide / Math.max(sw, sh)), w = Math.round(sw * s), h = Math.round(sh * s);
+  if (shotCanvas.width !== w || shotCanvas.height !== h) { shotCanvas.width = w; shotCanvas.height = h; }
+  shotCtx.drawImage(src, 0, 0, w, h);
+  const blob = await new Promise(r => shotCanvas.toBlob(r, 'image/jpeg', q));
+  return blob ? { blob, w, h } : null;
+}
+function relocDue(now) {
+  if (!mapReady || relocBusy || !client || !client.connected) return false;
+  if (mode === 'xr') {
+    if (!xr || !xr.lastCap) return false;
+    const absolute = xr.align && ['marker', 'floor points', 'map'].includes(xr.alignSource);
+    return !absolute && now - lastReloc > (xr.align ? 8000 : 2500);
+  }
+  if (tracker.source === 'markers' && now - tracker.lastFix < 3000) return false;   // markers already give the pose
+  if (!tracker.cam) return now - lastReloc > 3000;
+  return tracker.source === 'reloc' && !tracker.fixed && now - lastReloc > 20000;
+}
+async function requestReloc(src, sw, sh, extra) {
+  relocBusy = true; lastReloc = performance.now();
+  try {
+    const shot = await snapshot(src, sw, sh, 800);
+    if (!shot) return;
+    const req = ++relocReq;
+    const sx = shot.w / sw, sy = shot.h / sh;
+    const K = extra.K ? [extra.K.f * sx, (extra.K.fy || extra.K.f) * sy, extra.K.cx * sx, extra.K.cy * sy] : undefined;
+    relocPending.set(req, { ...extra, sw, sh, t: performance.now() });
+    await client.sendImage({ kind: 'reloc', req, K, fov: extra.fov }, shot.blob);
+  } finally { setTimeout(() => { relocBusy = false; }, 400); }
+}
+function onReloc(m) {
+  const p = relocPending.get(m.req); relocPending.delete(m.req);
+  for (const [k, v] of relocPending) if (performance.now() - v.t > 20000) relocPending.delete(k);
+  if (!p || m.error || !Array.isArray(m.R) || !Array.isArray(m.C)) return;
+  const R = m.R, C = m.C;
+  if (p.kind === 'xr') {
+    if (!xr) return;
+    xr.alignFromWorld(R, C, p.Rcx, p.Cx, 'map');
+    toast(`Placed from the survey map ✓ (${m.inliers} matching features)`, 3500);
+  } else {
+    const s = p.sw / m.w;   // result intrinsics are in pixels of the sent picture
+    const Kv = { f: m.K[0] * s, fy: m.K[1] * s, cx: m.K[2] * s, cy: m.K[3] * s, W: p.sw, H: p.sh };
+    const cam = G.camFromRC(Kv, R, C);
+    cam.fov = m.fov || S.fov; cam.reprojErr = m.rms;
+    if (m.fov) { S.fov = Math.round(m.fov); store.set('fov', S.fov); tracker.fov = S.fov; }
+    const first = tracker.source !== 'reloc';
+    tracker.setManual(cam); tracker.source = 'reloc';
+    // the picture was taken a moment ago: tie the solved pose to the phone's orientation at that moment, not now
+    if (p.ori && tracker.imu && !tracker.fixed) tracker.anchor = G.gyroAnchor(cam, p.ori, tracker.screenAngle);
+    if (first) toast(`Placed from the survey map ✓ · height ${C[2].toFixed(2)} m · lens ${cam.fov.toFixed(0)}°`, 4000);
+  }
+  sendPose();
+}
 let lastLat = null;                            // latency of the last detection (sent with 'dets')
 const e2eSamples = [];                         // capture (other camera) -> arrival here, ms
 
@@ -217,13 +289,17 @@ async function loadLocalFallback() {
   loadLocalFallback.busy = true;
   try {
     toast('Server GPU off — loading on-device detector…', 4000);
-    await loadScript('https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js');
+    // from the hub when it has a copy (scripts/vendor_fallback.js: works with no internet), else from the public CDN
+    const local = await fetch('/vendor/tfjs/ok.txt', { cache: 'no-store' }).then(r => r.ok).catch(() => false);
+    const lib = (file, cdn) => local ? '/vendor/tfjs/' + file : cdn;
+    await loadScript(lib('tf.min.js', 'https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js'));
     await Promise.all([
-      loadScript('https://cdn.jsdelivr.net/npm/@tensorflow-models/pose-detection@2.1.3/dist/pose-detection.min.js'),
-      loadScript('https://cdn.jsdelivr.net/npm/@tensorflow-models/body-pix@2.2.1/dist/body-pix.min.js'),
-      loadScript('https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js'),
+      loadScript(lib('pose-detection.min.js', 'https://cdn.jsdelivr.net/npm/@tensorflow-models/pose-detection@2.1.3/dist/pose-detection.min.js')),
+      loadScript(lib('body-pix.min.js', 'https://cdn.jsdelivr.net/npm/@tensorflow-models/body-pix@2.2.1/dist/body-pix.min.umd.js')),
+      loadScript(lib('coco-ssd.min.js', 'https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js')),
     ]);
-    detector = new EyeDetector.Detector({ outline: S.outline, objects: S.cls === 'all', minScore: S.minScore });
+    detector = new EyeDetector.Detector({ outline: S.outline, objects: S.cls === 'all', minScore: S.minScore,
+      models: local ? { movenet: '/vendor/tfjs/movenet/model.json', bodypix: '/vendor/tfjs/bodypix/model.json', cocossd: '/vendor/tfjs/cocossd/model.json' } : null });
     await detector.load((s) => toast('Detector: ' + s, 3000));
     toast('On-device detector ready');
   } catch (e) { toast('Fallback detector failed: ' + e.message, 6000); }
@@ -276,6 +352,7 @@ async function detectViaServerOrFallback(source, sw, sh) {
 function processDetections(dets, cam, sx = 1, sy = sx, capTime) {
   const W = cam ? cam.K.W : (canvas.width || vid.videoWidth || 640);
   const H = cam ? cam.K.H : (canvas.height || vid.videoHeight || 480);
+  const fz = G.floorOf(cam, client && client.layout && client.layout.floors);
   const sc = (p) => [p[0] * sx, p[1] * sy];
   const out = dets.map(d => {
     const f = d.foot ? sc(d.foot) : null;
@@ -290,7 +367,7 @@ function processDetections(dets, cam, sx = 1, sy = sx, capTime) {
     const truncated = o.bbox[1] + o.bbox[3] > H * 0.985 && !o.foot && !(o.kp && o.kp.length >= 17);
     if (cam && cam.R && !truncated) {
       o.worldBox = (o.foot && o.foot.estimated) ? [o.bbox[0], o.foot.estTop, o.bbox[2], o.foot.estH] : o.bbox;
-      o.world = G.bboxToWorld(cam, o.worldBox, o.foot, { kp: o.kp });
+      o.world = G.bboxToWorld(G.onFloor(cam, fz), o.worldBox, o.foot, { kp: o.kp });   // people stand on this camera's floor
     }
     return o;
   });
@@ -303,12 +380,12 @@ function processDetections(dets, cam, sx = 1, sy = sx, capTime) {
     }));
     const lat = lastLat ? { ...lastLat, cap_to_dets: +(client.serverNow() - (capTime || client.serverNow())).toFixed(1) } : undefined;
     lastLat = null;
-    client.send({ type: 'dets', t: Math.round(capTime || client.serverNow()), fps: +detFps.toFixed(1), lat, preview, items: out.filter(d => d.world && d.world.dist < 45).map(d => {
+    client.send({ type: 'dets', t: Math.round(capTime || client.serverNow()), fps: +detFps.toFixed(1), lat, preview, cam: G.wireCam(cam), items: out.filter(d => d.world && d.world.dist < 45).map(d => {
       const sh = EyeDetector.normShape(d, d.worldBox || d.bbox);
-      return { cls: d.cls, score: +d.score.toFixed(2), tid: d.tid, app: d.app, x: +d.world.x.toFixed(3), y: +d.world.y.toFixed(3), h: +d.world.h.toFixed(2), w: +d.world.w.toFixed(2),
+      return { cls: d.cls, score: +d.score.toFixed(2), tid: d.tid, app: d.app, emb: d.emb, x: +d.world.x.toFixed(3), y: +d.world.y.toFixed(3), h: +d.world.h.toFixed(2), w: +d.world.w.toFixed(2),
         dist: +d.world.dist.toFixed(2), ux: d.world.ux != null ? +d.world.ux.toFixed(3) : undefined, uy: d.world.uy != null ? +d.world.uy.toFixed(3) : undefined,
         sigR: d.world.sigR != null ? +d.world.sigR.toFixed(2) : undefined, sigT: d.world.sigT != null ? +d.world.sigT.toFixed(2) : undefined,
-        kp: sh.kp, ol: sh.ol };
+        kp: sh.kp, ol: sh.ol, kpi: G.wireKp(d.kp, W, H), z: fz || undefined };
     }) });
   }
   return out;
@@ -340,10 +417,10 @@ function sendPose() {
   const cam = currentCam();
   const isXr = mode === 'xr';
   // anchor: this camera's place on the map comes from something fixed (marker, taped points, a locked tripod)
-  const anchor = isXr ? !!(xr && xr.align && ['marker', 'floor points', 'auto-origin'].includes(xr.alignSource))
-    : !!cam && (tracker.fixed || tracker.source === 'manual' || (tracker.source === 'markers' && performance.now() - tracker.lastFix < 3000));
+  const anchor = isXr ? !!(xr && xr.align && ['marker', 'floor points', 'auto-origin', 'map'].includes(xr.alignSource))
+    : !!cam && (tracker.fixed || tracker.source === 'manual' || (['markers', 'reloc'].includes(tracker.source) && performance.now() - tracker.lastFix < (tracker.source === 'reloc' ? 20000 : 3000)));
   const loc = isXr && xr ? xr.localPos() : null;
-  client.send({ type: 'pose', name: S.name, pose: cam ? G.poseSummary(cam) : null, fps: +detFps.toFixed(1), gyro: tracker.imu,
+  client.send({ type: 'pose', name: S.name, pose: cam ? G.poseSummary(cam, G.floorOf(cam, client && client.layout && client.layout.floors)) : null, fps: +detFps.toFixed(1), gyro: tracker.imu,
     t: Math.round(client.serverNow()), anchor, worn: isXr && S.worn, loc: loc ? loc.map(v => +v.toFixed(3)) : undefined, fixes: driftFixes || undefined,
     e2e: e2eSamples.splice(0),
     ar: mode === 'xr',
@@ -476,7 +553,7 @@ function render(now) {
   if (!calib.active) {
     HUD.tagLocal(localDets, world);
     HUD.drawLocal(ctx, localDets, lw, now);
-    hits = HUD.drawGhosts(ctx, cam, world, id, lw, now, localDets);
+    hits = HUD.drawGhosts(ctx, cam, world, id, lw, now, localDets, { floorZ: G.floorOf(cam, client && client.layout && client.layout.floors) });
     if (S.mini && cam) HUD.drawMinimap(ctx, cam, world, layout, id, W - Math.min(W, H) * 0.34 - lw * 6, H - Math.min(W, H) * 0.34 - lw * 6, Math.min(W, H) * 0.34, lw);
     if (!cam) HUD.notLocalized(ctx, world, id, W, H, lw);
   }
@@ -526,6 +603,24 @@ async function startXR() {
     onFrame: (cam, info) => { xrCam = cam; drawXR(cam, info); },
     onImage: (img, cap) => {
       if (!stream && img.captureStream) stream = img.captureStream(8); // share the AR camera with viewers
+      const nowI = performance.now();
+      if (surveyOn && cap.cam && !keyBusy) {   // survey key image: every 0.3 m or 12 degrees of turning
+        const C = cap.cam.C, f = cap.cam.forward;
+        const moved = !lastKey || Math.hypot(C[0] - lastKey.C[0], C[1] - lastKey.C[1], C[2] - lastKey.C[2]) > 0.3 ||
+          (f[0] * lastKey.f[0] + f[1] * lastKey.f[1] + f[2] * lastKey.f[2]) < Math.cos(12 * Math.PI / 180);
+        if (moved && (!lastKey || nowI - lastKey.t > 500)) {
+          keyBusy = true; lastKey = { C: C.slice(), f: f.slice(), t: nowI };
+          const K = cap.K, R = cap.cam.R;
+          snapshot(img, img.width, img.height, 800).then(shot => {
+            if (!shot) return;
+            const sx = shot.w / cap.W, sy = shot.h / cap.H;
+            return client.sendImage({ kind: 'survey', K: [K.f * sx, (K.fy || K.f) * sy, K.cx * sx, K.cy * sy],
+              R: [R[0][0], R[0][1], R[0][2], R[1][0], R[1][1], R[1][2], R[2][0], R[2][1], R[2][2]], C: C.slice() }, shot.blob);
+          }).finally(() => { keyBusy = false; });
+        }
+      }
+      if (relocDue(nowI)) requestReloc(img, img.width, img.height, { kind: 'xr', K: { f: cap.K.f * img.width / cap.W, fy: (cap.K.fy || cap.K.f) * img.height / cap.H,
+        cx: cap.K.cx * img.width / cap.W, cy: cap.K.cy * img.height / cap.H }, Rcx: cap.Rcx, Cx: cap.Cx });
       if (xrDetBusy) return;
       xrDetBusy = true;
       const tCapX = client.serverNow();
@@ -574,7 +669,7 @@ function drawXR(cam, info) {
   if (cam && S.grid) drawGrid(xctx, cam, lw, layout);
   HUD.tagLocal(localDets, world); HUD.drawLocal(xctx, localDets, lw, now);
   if (cam) {
-    hits = HUD.drawGhosts(xctx, cam, world, id, lw, now, localDets);
+    hits = HUD.drawGhosts(xctx, cam, world, id, lw, now, localDets, { floorZ: G.floorOf(cam, client && client.layout && client.layout.floors) });
     if (S.mini) HUD.drawMinimap(xctx, cam, world, layout, id, W - Math.min(W, H) * 0.34 - lw * 6, H - Math.min(W, H) * 0.34 - lw * 6, Math.min(W, H) * 0.34, lw);
   } else HUD.notLocalized(xctx, world, id, W, H, lw);
   const hasPts = !!(layout && layout.points && layout.points.length);
@@ -583,7 +678,7 @@ function drawXR(cam, info) {
   const t = (!info.tracking && info.recovering) ? 'AR holding pose (move slowly / show floor or wall)'
     : !info.tracking ? 'AR: tracking lost (aim at textured wall or floor)'
     : !info.aligned ? 'AR · auto-aligning (look at same person, or tap Align)'
-    : 'AR 6-DoF · aligned by ' + xr.alignSource + (driftFixes ? ` · ${driftFixes} drift fixes` : '');
+    : 'AR 6-DoF · aligned by ' + xr.alignSource + (driftFixes ? ` · ${driftFixes} drift fixes` : '') + (surveyOn ? ` · <b>survey ${surveyFrames} key images</b>` : '');
   $('xrStatus').innerHTML = statusLine(cam, t);
 }
 function xrMsg() {

@@ -29,11 +29,13 @@
       if (window.poseDetection) {
         this.pose = await poseDetection.createDetector(poseDetection.SupportedModels.MoveNet, {
           modelType: poseDetection.movenet.modelType.MULTIPOSE_LIGHTNING, enableTracking: true,
+          ...(this.opts.models ? { modelUrl: this.opts.models.movenet } : {}),
           trackerType: poseDetection.TrackerType.BoundingBox, minPoseScore: 0.18 });
       }
-      if (this.opts.outline && window.bodyPix) {
+      const bodyPix = window.bodyPix || window['body-pix'];   // body-pix 2.2.1 names its global 'body-pix'
+      if (this.opts.outline && bodyPix) {
         onStatus('loading outline model…');
-        try { this.seg = await bodyPix.load({ architecture: 'MobileNetV1', outputStride: 16, multiplier: 0.5, quantBytes: 2 }); }
+        try { this.seg = await bodyPix.load({ architecture: 'MobileNetV1', outputStride: 16, multiplier: 0.5, quantBytes: 2, ...(this.opts.models ? { modelUrl: this.opts.models.bodypix } : {}) }); }
         catch (e) { console.warn('BodyPix failed', e); }
       }
       if (this.opts.objects || !this.pose) await this.loadObjects(onStatus);
@@ -44,7 +46,7 @@
     async loadObjects(onStatus = () => {}) {
       if (this.coco || !window.cocoSsd) return;
       onStatus('loading object model…');
-      this.coco = await cocoSsd.load({ base: 'lite_mobilenet_v2' });
+      this.coco = await cocoSsd.load({ base: 'lite_mobilenet_v2', ...(this.opts.models ? { modelUrl: this.opts.models.cocossd } : {}) });
     }
     setOptions(o) { Object.assign(this.opts, o); if (o.objects) this.loadObjects(); }
 

@@ -109,7 +109,56 @@
     return false;
   }
 
-  function drawGhosts(ctx, cam, world, selfId, lw, now, localDets) {
+  // ---- 3D body (two or more cameras saw the person: real joints in world metres)
+  const LIMBS = [[5, 7, 0.11], [7, 9, 0.09], [6, 8, 0.11], [8, 10, 0.09], [11, 13, 0.16], [13, 15, 0.12], [12, 14, 0.16], [14, 16, 0.12]];
+  let bodyCv = null;
+  /** Draws the body from this camera's own angle. Returns the projected joints' box, or null if it cannot. */
+  function drawBody3D(ctx, cam, sk, lw, alpha) {
+    const pts = sk.map(p => p ? G.project(cam, p) : null);
+    const ok = pts.filter(p => p && p[2] > 0.2);
+    if (ok.length < 8 || ok.length < sk.filter(Boolean).length) return null;      // part of the body behind me: use the flat figure
+    const W = ctx.canvas.width, H = ctx.canvas.height;
+    if (!bodyCv) bodyCv = document.createElement('canvas');
+    if (bodyCv.width !== W || bodyCv.height !== H) { bodyCv.width = W; bodyCv.height = H; }
+    const b = bodyCv.getContext('2d');
+    b.setTransform(ctx.getTransform()); b.clearRect(-W, -H, 3 * W, 3 * H);
+    const px = (m, p) => cam.K.f * m / p[2];                                       // metres at that depth -> pixels
+    const mid = (ids) => { const q = ids.map(i => pts[i]).filter(Boolean); return q.length ? [q.reduce((a, v) => a + v[0], 0) / q.length, q.reduce((a, v) => a + v[1], 0) / q.length, q.reduce((a, v) => a + v[2], 0) / q.length] : null; };
+    const shape = (grow, colour) => {
+      b.strokeStyle = colour; b.fillStyle = colour; b.lineCap = 'round'; b.lineJoin = 'round';
+      const torso = [5, 6, 12, 11].map(i => pts[i]);
+      if (torso.every(Boolean)) {
+        b.beginPath(); torso.forEach((p, i) => i ? b.lineTo(p[0], p[1]) : b.moveTo(p[0], p[1])); b.closePath();
+        b.lineWidth = px(0.1, torso[0]) + grow; b.fill(); b.stroke();
+      }
+      for (const [i, j, th] of LIMBS) {
+        const p = pts[i], q = pts[j]; if (!p || !q) continue;
+        b.lineWidth = px(th, [0, 0, (p[2] + q[2]) / 2]) + grow;
+        b.beginPath(); b.moveTo(p[0], p[1]); b.lineTo(q[0], q[1]); b.stroke();
+      }
+      const head = mid([0, 1, 2, 3, 4]), neck = mid([5, 6]);
+      if (head) {
+        if (neck) { b.lineWidth = px(0.09, head) + grow; b.beginPath(); b.moveTo(neck[0], neck[1]); b.lineTo(head[0], head[1]); b.stroke(); }
+        b.beginPath(); b.arc(head[0], head[1], px(0.11, head) + grow / 2, 0, Math.PI * 2); b.fill();
+      }
+    };
+    shape(lw * 2.8, YEL);                         // outline
+    shape(0, '#fff3a6');                          // body
+    ctx.save(); ctx.globalAlpha = alpha; ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.drawImage(bodyCv, 0, 0); ctx.restore();
+    skeleton(ctx, pts.map(p => p ? [p[0], p[1], p[2] > 0.2 ? 1 : 0] : [0, 0, 0]), lw * 0.9, 'rgba(255,255,255,0.85)');
+    const xs = ok.map(p => p[0]), ys = ok.map(p => p[1]);
+    return { x0: Math.min(...xs), x1: Math.max(...xs), y0: Math.min(...ys), y1: Math.max(...ys) };
+  }
+
+  /** "1 floor up" / "2 floors down" relative to the viewer's own floor. */
+  function floorText(dz) {
+    if (Math.abs(dz) < 1.2) return '';
+    const n = Math.max(1, Math.round(Math.abs(dz) / 3));
+    return ` · ${dz > 0 ? '↑' : '↓'} ${n} floor${n > 1 ? 's' : ''} ${dz > 0 ? 'up' : 'down'}`;
+  }
+
+  function drawGhosts(ctx, cam, world, selfId, lw, now, localDets, opts = {}) {
+    const myFloor = opts.floorZ || 0;
     const hits = [];
     if (!cam || !world || !world.tracks) return hits;
     const W = cam.K.W, H = cam.K.H;
@@ -121,7 +170,8 @@
       const coast = !!tr.coast, team = !!tr.self;   // team: a device reports its own wearer's position
       if (!others.length && !coast && !team) continue;   // brief gap: wait until it is really coasting
       const hgt = Math.max(0.3, tr.h), wid = Math.max(0.35, tr.w);
-      const q = G.objectQuad(cam, tr.x, tr.y, wid, hgt);
+      const z0 = tr.z || 0, fl = floorText(z0 - myFloor);
+      const q = G.objectQuad(cam, tr.x, tr.y, wid, hgt, z0);
       if (q.visible && q.inFrame && !coast && seenInImage(q.pts, localDets)) continue;   // I see this person directly
       const src = coast ? (tr.lastBy || (tr.shape && tr.shape.from)) : (tr.shape && tr.shape.from && others.includes(tr.shape.from)) ? tr.shape.from : (others[0] || tr.self);
       const sc = camOf(world, src);
@@ -144,7 +194,7 @@
         let pen = false;
         for (let i = 0; i <= 32; i++) {
           const a = i / 32 * Math.PI * 2, r = coast ? Math.max(wid * 0.75, tr.unc || 0) : wid * 0.75;
-          const p = G.project(cam, [tr.x + Math.cos(a) * r, tr.y + Math.sin(a) * r, 0]);
+          const p = G.project(cam, [tr.x + Math.cos(a) * r, tr.y + Math.sin(a) * r, z0]);
           if (p[2] <= 0) { pen = false; continue; }
           pen ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]); pen = true;
         }
@@ -154,6 +204,16 @@
         ctx.fillStyle = `rgba(255,212,0,${coast ? 0.12 : 0.30 + 0.14 * pulse})`;
         ctx.strokeStyle = YEL; ctx.lineWidth = lw * 1.4;
         const shape = tr.shape;
+        const box3 = tr.sk3 && !coast ? drawBody3D(ctx, cam, tr.sk3, lw, 0.42 + 0.18 * pulse) : null;
+        if (box3) {
+          ctx.restore();
+          const top = box3.y0 - lw * 4, cx = (box3.x0 + box3.x1) / 2;
+          const txt = team ? `◆ TEAM ${(camOf(world, tr.self) || {}).name || 'T' + tr.id} ${q.dist.toFixed(1)}m · 3D${fl}`
+            : `◆ X-RAY T${tr.id} ${q.dist.toFixed(1)}m · 3D from ${tr.seenBy.length} cameras${fl}`;
+          const l = label(ctx, cx, top - lw * 2, txt, '#111', lw, YEL);
+          hits.push({ track: tr, src, x: Math.min(box3.x0, l.x), y: Math.min(top, l.y), w: Math.max(box3.x1 - box3.x0, l.w), h: box3.y1 - Math.min(top, l.y) });
+          continue;
+        }
         if (shape && shape.ol && shape.ol.length > 6) {
           poly(ctx, shape.ol.map(([s, t]) => map(s, t))); ctx.fill(); ctx.stroke();
         } else if (tr.cls === 'person') {
@@ -172,9 +232,9 @@
         }
         const xs = P.map(p => p[0]), ys = P.map(p => p[1]);
         const top = Math.min(...ys), cx = (Math.min(...xs) + Math.max(...xs)) / 2;
-        const txt = coast ? `◇ LAST SEEN ${((tr.stale || 0) / 1000).toFixed(0)}s · T${tr.id} ${q.dist.toFixed(1)}m · ${name}`
+        const txt = (coast ? `◇ LAST SEEN ${((tr.stale || 0) / 1000).toFixed(0)}s · T${tr.id} ${q.dist.toFixed(1)}m · ${name}`
           : team ? `◆ TEAM ${(camOf(world, tr.self) || {}).name || 'T' + tr.id} ${q.dist.toFixed(1)}m`
-          : `◆ X-RAY T${tr.id} ${tr.cls.toUpperCase()} ${q.dist.toFixed(1)}m · via ${name}`;
+          : `◆ X-RAY T${tr.id} ${tr.cls.toUpperCase()} ${q.dist.toFixed(1)}m · via ${name}`) + fl;
         const l = label(ctx, cx, top - lw * 2, txt, '#111', lw, coast ? 'rgba(255,212,0,0.55)' : YEL);
         hits.push({ track: tr, src, x: Math.min(Math.min(...xs), l.x), y: Math.min(top, l.y), w: Math.max(Math.max(...xs) - Math.min(...xs), l.w), h: Math.max(...ys) - Math.min(top, l.y) });
       } else {
@@ -189,7 +249,7 @@
         ctx.restore();
         const deg = Math.round(ang * 180 / Math.PI);
         const lx = right ? W - lw * 42 : lw * 42;
-        const l = label(ctx, lx, y + lw * 18, `${coast ? 'last ' : ''}T${tr.id} ${tr.cls} ${q.dist.toFixed(1)}m ${deg > 0 ? '→' : '←'}${Math.abs(deg)}°${behind ? ' BEHIND' : ''}`, '#111', lw, coast ? 'rgba(255,212,0,0.55)' : YEL);
+        const l = label(ctx, lx, y + lw * 18, `${coast ? 'last ' : ''}T${tr.id} ${tr.cls} ${q.dist.toFixed(1)}m ${deg > 0 ? '→' : '←'}${Math.abs(deg)}°${behind ? ' BEHIND' : ''}${fl}`, '#111', lw, coast ? 'rgba(255,212,0,0.55)' : YEL);
         hits.push({ track: tr, src, x: l.x, y: y - lw * 12, w: l.w, h: lw * 30 });
       }
     }

@@ -19,5 +19,7 @@ if ((Get-Command nvidia-smi -ErrorAction SilentlyContinue) -and -not $env:SKIP_E
   if ($LASTEXITCODE -ne 0) { Write-Warning "TensorRT install failed: the worker will use PyTorch half precision instead." }
   else { & $py scripts\build_engines.py; if ($LASTEXITCODE -ne 0) { Write-Warning "Engine build failed: the worker will use PyTorch half precision instead." } }
 }
+node scripts/vendor_fallback.js
+if ($LASTEXITCODE -ne 0) { Write-Host "Backup detector not saved locally: phones will load it from the internet when the GPU worker is off." }
 npm test
 Write-Host "`nReady. Start with:  node server.js     then benchmark with:  node scripts\bench.js --cams 4"
