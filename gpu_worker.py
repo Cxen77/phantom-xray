@@ -23,6 +23,11 @@ from urllib.parse import parse_qs, urlparse
 import cv2
 import numpy as np
 
+try:
+    from online_slam import OnlineAnchor
+except Exception:
+    OnlineAnchor = None
+
 ROOT = os.path.dirname(os.path.abspath(__file__))
 MODEL_DIR = os.path.join(ROOT, "data", "models")
 os.makedirs(MODEL_DIR, exist_ok=True)
@@ -326,7 +331,12 @@ def warmup_and_load():
         HALF = cuda
         PREC = precision_kwargs(HALF)
         STATE.update(device=DEVICE_NAME, cuda=cuda, half=HALF)
-        pose_w, seg_w = weights_for(POSE_WEIGHTS, cuda), weights_for(SEG_WEIGHTS, cuda)
+        pose_src = POSE_WEIGHTS
+        if "EYE_YOLO_POSE" not in os.environ and cuda:
+            med_pose = os.path.join(MODEL_DIR, "yolo11m-pose.pt")
+            if os.path.exists(med_pose):
+                pose_src = med_pose
+        pose_w, seg_w = weights_for(pose_src, cuda), weights_for(SEG_WEIGHTS, cuda)
         STATE["models"] = [os.path.basename(pose_w), os.path.basename(seg_w)]
         print(f"Loading {STATE['models']} on {DEVICE_NAME} (half={HALF}, imgsz={IMGSZ}, seg every {SEG_EVERY}, retina masks {RETINA})...", flush=True)
         POSE_MODEL = YOLO(pose_w, task="pose")
@@ -395,6 +405,36 @@ def match_boxes(a_list, b_list, key=lambda d: d["bbox"]):
     return out
 
 
+def valid_human_pose(kp, bbox, score):
+    """Reject draped clothes / chairs that trigger noisy skeletons without a real human head or torso layout."""
+    bw, bh = bbox[2], bbox[3]
+    vis = [k for k in kp if k[2] > 0.35]
+    if len(vis) < (7 if score < 0.72 else 6):
+        return False
+    if sum(1 for j in (0, 5, 6, 11, 12) if kp[j][2] > 0.35) < 2:
+        return False
+    if score < 0.70 and (sum(k[2] for k in vis) / len(vis)) < 0.50:
+        return False
+    head_kps = [kp[j] for j in range(5) if kp[j][2] > 0.30]
+    sh = [kp[j] for j in (5, 6) if kp[j][2] > 0.38]
+    if not head_kps:
+        # Allow a high-confidence back-of-head / top-edge person with visible shoulders + head room
+        sh_top = min(k[1] for k in sh) if sh else (bbox[1] + bh)
+        has_head_room = bbox[1] <= 6.0 or (sh and (sh_top - bbox[1]) >= max(8.0, bh * 0.08))
+        if not (score >= 0.75 and len(vis) >= 8 and sh and has_head_room):
+            return False
+    hip = [kp[j] for j in (11, 12) if kp[j][2] > 0.38]
+    if sh and hip:
+        sh_y = sum(k[1] for k in sh) / len(sh)
+        hip_y = sum(k[1] for k in hip) / len(hip)
+        if hip_y < sh_y - max(10.0, bh * 0.05):
+            return False
+    ys = [k[1] for k in vis]
+    if (max(ys) - min(ys)) < bh * 0.25 and score < 0.75:
+        return False
+    return True
+
+
 def pose_people(pose_res, H, conf):
     """People from the pose model: box + 17 keypoints + foot point. This is the primary person detector."""
     people = []
@@ -410,9 +450,9 @@ def pose_people(pose_res, H, conf):
         if bw < 10 or bh < 20 or score < conf:
             continue
         kp = [[round(float(kx), 1), round(float(ky), 1), round(float(kc), 2)] for kx, ky, kc in pkps[i]]
-        if sum(1 for k in kp if k[2] > 0.40) < 6 or sum(1 for j in (0, 5, 6, 11, 12) if kp[j][2] > 0.35) < 2:
-            continue
         bbox = [round(float(x1), 1), round(float(y1), 1), round(bw, 1), round(bh, 1)]
+        if not valid_human_pose(kp, bbox, score):
+            continue
         foot, f_est, est_top, est_h = foot_from_kp(kp, bbox, H)
         people.append({"bbox": bbox, "cls": "person", "score": round(score, 3), "kp": kp, "outline": None,
                        "foot": foot, "footEst": f_est, "estTop": est_top, "estH": est_h})
@@ -460,6 +500,22 @@ class CamState:
         self.emb = {}           # tid -> (learned appearance vector, frame number it was computed)
         self.prev_gray = None   # 160px downsampled previous gray frame for BoT-SORT optical-flow CMC
         self.bg_static = False
+        self.anchor = None
+
+    def anchor_wants_depth(self, pose, now):
+        if OnlineAnchor is None or not pose:
+            return False
+        if self.anchor is None:
+            self.anchor = OnlineAnchor()
+        return self.anchor.wants_depth(pose, now)
+
+    def anchor_step(self, img, dets, pose, depth_map, now):
+        if OnlineAnchor is None or not pose:
+            return None
+        if self.anchor is None:
+            self.anchor = OnlineAnchor()
+        people = [d for d in dets if d.get("cls") == "person"]
+        return self.anchor.step(img, people, pose, depth_map=depth_map, now=now)
 
 
 def estimate_cam_motion(prev_gray, img, exclude_boxes, W, H):
@@ -920,13 +976,33 @@ def build_dets(pose_res, seg_res, H, conf, show_objects, want_outline, cam, now,
         others = [o for o in others if o["score"] >= conf]
         cam.seg_people, cam.seg_t, cam.seg_kp = sp, now, {}
         pairs = match_boxes(people, sp)
-        matched = set()
+        matched, matched_pose = set(), set()
         for i, j in pairs:
             matched.add(j)
+            matched_pose.add(i)
             cam.seg_kp[j] = people[i]["kp"]
             if sp[j]["outline"]:
                 people[i]["outline"] = sp[j]["outline"]
-        people += [d for j, d in enumerate(sp) if j not in matched and d["score"] >= max(conf, 0.68)]   # seen by segmentation only (strict threshold avoids cloth/furniture ghosts)
+        if img is not None:
+            # Drop low-confidence pose hallucinations that lack both clear face joints and segmentation mask agreement
+            people = [
+                p for i, p in enumerate(people)
+                if i in matched_pose or p["score"] >= 0.62
+                or sum(1 for k in p["kp"][:5] if k[2] > 0.32) >= 2
+            ]
+            # On real camera frames, seg-only detections without skeleton pose must clear a strict human bar (blocks clothes on chairs)
+            extra_idx = {
+                j for j, d in enumerate(sp)
+                if j not in matched and d["score"] >= max(conf, 0.86) and d["bbox"][3] >= d["bbox"][2] * 1.15
+            }
+            # Re-index cached masks & pose joints together so intermediate warp_outline stays aligned
+            kept_idx = [j for j in range(len(sp)) if j in matched or j in extra_idx]
+            old_kp = cam.seg_kp
+            cam.seg_people = [sp[j] for j in kept_idx]
+            cam.seg_kp = {nj: old_kp[oj] for nj, oj in enumerate(kept_idx) if oj in old_kp}
+            people += [sp[j] for j in sorted(extra_idx)]
+        else:
+            people += [d for j, d in enumerate(sp) if j not in matched and d["score"] >= max(conf, 0.68)]   # seen by segmentation only (strict threshold avoids cloth/furniture ghosts)
     elif want_outline and cam.seg_people and now - cam.seg_t < SEG_CACHE_S:
         pairs = match_boxes(people, cam.seg_people)
         matched = set()
@@ -964,7 +1040,7 @@ def build_dets(pose_res, seg_res, H, conf, show_objects, want_outline, cam, now,
             if bg is not None:
                 p["depthBg"] = bg
             # Suppress flat wall / folded cloth seg-only ghosts that lack pose skeleton AND blend flat with background
-            if not p.get("kp") and fg is not None and bg is not None and (bg - fg) < 0.22 and p["score"] < 0.80:
+            if not p.get("kp") and fg is not None and bg is not None and (bg - fg) < 0.28 and p["score"] < 0.88:
                 continue
             kept.append(p)
         people = kept
@@ -980,10 +1056,10 @@ def build_dets(pose_res, seg_res, H, conf, show_objects, want_outline, cam, now,
 
 
 class Job:
-    __slots__ = ("cam", "jpeg", "conf", "objects", "outline", "t_in", "event", "result")
+    __slots__ = ("cam", "jpeg", "conf", "objects", "outline", "pose", "t_in", "event", "result")
 
-    def __init__(self, cam, jpeg, conf, objects, outline):
-        self.cam, self.jpeg, self.conf, self.objects, self.outline = cam, jpeg, conf, objects, outline
+    def __init__(self, cam, jpeg, conf, objects, outline, pose=None):
+        self.cam, self.jpeg, self.conf, self.objects, self.outline, self.pose = cam, jpeg, conf, objects, outline, pose
         self.t_in = time.perf_counter()
         self.event = threading.Event()
         self.result = None
@@ -1066,8 +1142,11 @@ class Batcher:
         if DEPTH_MODEL is not None:
             depth_idx = [
                 k for k, j in enumerate(live)
-                if (self.cams[j.cam].n - 1) % DEPTH_EVERY == 0
-                and ((pose_out[k] and len(pose_out[k].boxes) > 0) or (k in seg_out and len(seg_out[k].boxes) > 0))
+                if (
+                    ((self.cams[j.cam].n - 1) % DEPTH_EVERY == 0
+                     and ((pose_out[k] and len(pose_out[k].boxes) > 0) or (k in seg_out and len(seg_out[k].boxes) > 0)))
+                    or (j.pose is not None and self.cams[j.cam].anchor_wants_depth(j.pose, now))
+                )
             ]
             if depth_idx:
                 d_maps = DEPTH_MODEL.predict_batch([imgs[k] for k in depth_idx])
@@ -1080,13 +1159,17 @@ class Batcher:
             tp = time.perf_counter()
             H, W = imgs[k].shape[:2]
             dets = build_dets(pose_out[k], seg_out.get(k), H, j.conf, j.objects, j.outline, self.cams[j.cam], now, imgs[k], depth_map=depth_out.get(k))
+            pose_fix = self.cams[j.cam].anchor_step(imgs[k], dets, j.pose, depth_out.get(k), now) if j.pose else None
             post_ms = (time.perf_counter() - tp) * 1000.0
-            j.finish({
+            res_obj = {
                 "ready": True, "device": DEVICE_NAME, "cuda": STATE["cuda"], "w": W, "h": H,
                 "ms": round(infer_ms + depth_ms, 1), "seg": k in seg_out, "depth": k in depth_out, "bgStatic": bool(getattr(self.cams[j.cam], "bg_static", False)), "batch": len(live), "dets": dets,
                 "timing": {"queue": round((t0 - j.t_in) * 1000.0, 1), "decode": round(decode_ms, 1),
                            "infer": round(infer_ms, 1), "depth": round(depth_ms, 1), "post": round(post_ms, 1)},
-            })
+            }
+            if pose_fix is not None:
+                res_obj["poseFix"] = pose_fix
+            j.finish(res_obj)
         STATE["frames"] += len(live)
         a = 0.15
         STATE["ms_ema"] = (infer_ms + depth_ms) if STATE["frames"] == len(live) else (1 - a) * STATE["ms_ema"] + a * (infer_ms + depth_ms)
@@ -1171,9 +1254,14 @@ class Handler(BaseHTTPRequestHandler):
             conf = max(0.12, min(0.85, float(qs.get("conf", ["0.35"])[0])))
         except ValueError:
             conf = 0.35
+        try:
+            pose = json.loads(qs["pose"][0]) if "pose" in qs and qs["pose"] else None
+        except (ValueError, TypeError):
+            pose = None
         job = Job(cam=qs.get("cam", ["?"])[0][:40], jpeg=body, conf=conf,
                   objects=qs.get("objects", ["0"])[0] in ("1", "true"),
-                  outline=qs.get("outline", ["1"])[0] not in ("0", "false"))
+                  outline=qs.get("outline", ["1"])[0] not in ("0", "false"),
+                  pose=pose)
         if not STATE["ready"]:
             return self._send_json(200, {"ready": False, "error": STATE["error"], "device": STATE["device"], "dets": [], "w": 0, "h": 0})
         BATCHER.submit(job)

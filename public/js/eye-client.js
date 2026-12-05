@@ -152,7 +152,9 @@
       const seq = ++this.seq;
       job.seq = seq; job.sent = performance.now();
       this.inflight = job;
-      const head = new TextEncoder().encode(JSON.stringify({ seq, ts: Math.round(this.serverNow()), conf: job.opts.conf, objects: !!job.opts.objects, outline: job.opts.outline !== false }));
+      const payload = { seq, ts: Math.round(this.serverNow()), conf: job.opts.conf, objects: !!job.opts.objects, outline: job.opts.outline !== false };
+      if (job.opts.pose) payload.pose = job.opts.pose;
+      const head = new TextEncoder().encode(JSON.stringify(payload));
       const body = new Uint8Array(await job.blob.arrayBuffer());
       const buf = new Uint8Array(4 + head.length + body.length);
       new DataView(buf.buffer).setUint32(0, head.length, true);

@@ -1031,10 +1031,31 @@ function draw(now) {
     if (!sp) continue;
     ctx.globalAlpha = viewFloor != null && floorAt(sp.C[2] - 0.9).z !== viewFloor ? 0.25 : 1;
     const [u, v] = W2S(sp.C[0], sp.C[1]);
-    if (c.pose.foot && c.pose.foot.length > 2) { // what this camera covers on the floor
-      ctx.fillStyle = rgba(C.cam, 0.10); ctx.strokeStyle = rgba(C.cam, 0.5); ctx.lineWidth = lw;
+    // Connected FOV wedge anchored directly at Cam 0 + subtle ground-hit patch inside
+    const hfov = Math.max(0.45, Math.min(2.1, sp.hfov || 1.05));
+    const rangeM = 5.5;
+    if (sp.pitch > -1.35) {
+      const a0 = sp.yaw - hfov * 0.5, a1 = sp.yaw + hfov * 0.5;
+      const pL = W2S(sp.C[0] + Math.cos(a0) * rangeM, sp.C[1] + Math.sin(a0) * rangeM);
+      const pR = W2S(sp.C[0] + Math.cos(a1) * rangeM, sp.C[1] + Math.sin(a1) * rangeM);
+      const grad = ctx.createRadialGradient(u, v, 4 * lw, u, v, rangeM * view.k);
+      grad.addColorStop(0, rgba(C.cam, 0.16));
+      grad.addColorStop(1, rgba(C.cam, 0.02));
+      ctx.fillStyle = grad;
+      ctx.beginPath(); ctx.moveTo(u, v);
+      for (let i = 0; i <= 12; i++) {
+        const ang = a0 + (a1 - a0) * (i / 12);
+        const pt = W2S(sp.C[0] + Math.cos(ang) * rangeM, sp.C[1] + Math.sin(ang) * rangeM);
+        ctx.lineTo(pt[0], pt[1]);
+      }
+      ctx.closePath(); ctx.fill();
+      ctx.strokeStyle = rgba(C.cam, 0.42); ctx.lineWidth = lw;
+      ctx.beginPath(); ctx.moveTo(pL[0], pL[1]); ctx.lineTo(u, v); ctx.lineTo(pR[0], pR[1]); ctx.stroke();
+    }
+    if (c.pose.foot && c.pose.foot.length > 2) { // optional near floor intersection dashed hint
+      ctx.strokeStyle = rgba(C.cam, 0.22); ctx.lineWidth = lw; ctx.setLineDash([3 * lw, 4 * lw]);
       ctx.beginPath(); c.pose.foot.forEach((p, i) => { const s = W2S(p[0], p[1]); i ? ctx.lineTo(s[0], s[1]) : ctx.moveTo(s[0], s[1]); });
-      ctx.closePath(); ctx.fill(); ctx.stroke();
+      ctx.closePath(); ctx.stroke(); ctx.setLineDash([]);
     }
     if (sp.pitch > -1.2) {
       ctx.strokeStyle = C.cam; ctx.lineWidth = 2 * lw; ctx.beginPath(); ctx.moveTo(u, v);

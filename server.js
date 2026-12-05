@@ -227,7 +227,8 @@ function onFrame(c, buf) {
   const up = isFinite(h.ts) ? tArr - h.ts : NaN;
   if (recorder.on) recorder.frame(c.id, seq, jpeg, h);
   if (gpu.status === 'off' || gpu.status === 'missing') { send(c, { type: 'det-result', seq, offline: true, ready: false, dets: [] }); return; }
-  const q = `?cam=${encodeURIComponent(c.id)}&conf=${+h.conf || 0.35}&objects=${h.objects ? 1 : 0}&outline=${h.outline === false ? 0 : 1}`;
+  const poseQ = (h.pose && typeof h.pose === 'object') ? `&pose=${encodeURIComponent(JSON.stringify(h.pose))}` : '';
+  const q = `?cam=${encodeURIComponent(c.id)}&conf=${+h.conf || 0.35}&objects=${h.objects ? 1 : 0}&outline=${h.outline === false ? 0 : 1}${poseQ}`;
   workerDetect(q, jpeg).then((j) => {
     const tDone = Date.now();
     if (j.dropped) { stats.add('dropped', 1); }

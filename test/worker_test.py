@@ -247,5 +247,96 @@ reid_ok = True if reid_real is None else (len(reid_real.embed(img, [[150, 95, 25
 ok(abs(depths11[-1] - 1.80) < 0.15 and reid_ok,
    f"temporal depth smoother rejects sudden wall spike at constant scale (depths={depths11}, osnet_loaded={reid_real is not None})")
 
+# 12. Anti-cloth gating rejects sleeveless/headless chair cloth poses & seg-only coats on live images, keeping seated people
+cam12 = W.CamState()
+kp_cloth = [[0, 0, 0.1] for _ in range(17)]
+for j, (kx, ky, kc) in [(5, (180, 160, 0.55)), (6, (220, 160, 0.55)), (7, (175, 220, 0.50)), (8, (225, 220, 0.50)),
+                        (11, (185, 270, 0.52)), (12, (215, 270, 0.52)), (9, (170, 250, 0.45))]:
+    kp_cloth[j] = [kx, ky, kc]   # headless hanging jacket / shirt on chair
+kp_upside = standing_kp(200, 100, 300)
+kp_upside[11][1], kp_upside[12][1] = 110.0, 110.0   # hips impossibly above shoulders (154)
+kp_seated = [[200, 125, 0.85], [194, 120, 0.8], [206, 120, 0.8], [186, 125, 0.7], [214, 125, 0.7],
+             [170, 165, 0.85], [230, 165, 0.85], [160, 220, 0.7], [240, 220, 0.7],
+             [165, 250, 0.6], [235, 250, 0.6], [178, 260, 0.8], [222, 260, 0.8],
+             [175, 330, 0.5], [225, 330, 0.5], [0, 0, 0.1], [0, 0, 0.1]]
+mask_coat = np.array([[420, 140], [500, 140], [505, 310], [415, 310]], dtype=np.float32)
+pose12 = PoseRes(Boxes([[150, 110, 250, 310], [150, 95, 250, 400], [150, 110, 250, 360]], [0.60, 0.65, 0.74]),
+                 [kp_cloth, kp_upside, kp_seated])
+seg12 = SegRes(Boxes([[415, 140, 505, 310]], [0.76]), [mask_coat])
+d12 = W.build_dets(pose12, seg12, H, 0.35, False, True, cam12, t6 + 90.0, img)
+# Next frame without seg should NOT resurrect the filtered seg-only coat either
+d12_next = W.build_dets(PoseRes(Boxes([[150, 110, 250, 360]], [0.74]), [kp_seated]), None, H, 0.35, False, True, cam12, t6 + 90.06, img)
+ok(len(d12) == 1 and d12[0]["score"] == 0.74 and len(d12_next) == 1,
+   f"cloth/upside-down/seg-only coat rejected on live image while seated person kept (n1={len(d12)}, n2={len(d12_next)})")
+
+# 13. OnlineAnchor single-phone RGB-D loop closure recovers injected ARCore yaw + XY drift
+from online_slam import OnlineAnchor
+rng13 = np.random.default_rng(42)
+tex_wall = np.full((700, 900, 3), 235, dtype=np.uint8)
+for k in range(140):
+    # Keep each landmark compact (~20-55px) and locally unique so ORB descriptors aren't periodic
+    c0 = rng13.integers([30, 30], [860, 660])
+    poly = c0 + rng13.integers(-28, 29, size=(int(rng13.integers(3, 6)), 2))
+    col = tuple(int(c) for c in rng13.integers(15, 195, 3))
+    cv2.fillPoly(tex_wall, [poly], col)
+    cv2.polylines(tex_wall, [poly], True, (20, 20, 20), 2)
+    if k % 3 == 0:
+        cv2.line(tex_wall, tuple(int(v) for v in c0 - [18, 0]), tuple(int(v) for v in c0 + [18, 12]), (245, 245, 245), 2)
+
+def render_wall_view(R_cam, C_cam, fx=520.0, fy=520.0, cx=320.0, cy=240.0, W_img=640, H_img=480):
+    # Wall at X = 2.6m: texture (sx, sy) -> world [2.6, (sx - 450)/200, 1.5 - (sy - 350)/200]
+    K3 = np.array([[fx, 0, cx], [0, fy, cy], [0, 0, 1.0]], dtype=np.float64)
+    A_w = np.array([[0.0, 0.0, 2.6], [1.0 / 200.0, 0.0, -450.0 / 200.0], [0.0, -1.0 / 200.0, 1.5 + 350.0 / 200.0]], dtype=np.float64)
+    t = (-R_cam @ C_cam).reshape(3, 1)
+    H_tex_to_img = K3 @ np.hstack([R_cam, t]) @ np.vstack([A_w, [[0.0, 0.0, 1.0]]])
+    frame = cv2.warpPerspective(tex_wall, H_tex_to_img, (W_img, H_img), flags=cv2.INTER_LINEAR, borderValue=(210, 210, 210))
+    # Exact metric depth Z_cam for wall X = 2.6m at every pixel
+    xs, ys = np.meshgrid(np.arange(W_img, dtype=np.float64), np.arange(H_img, dtype=np.float64))
+    rays_c = np.stack([(xs - cx) / fx, (ys - cy) / fy, np.ones_like(xs)], axis=-1)
+    rays_w = rays_c @ R_cam   # since R^T @ ray_c
+    z_depth = (2.6 - C_cam[0]) / np.maximum(0.05, rays_w[..., 0])
+    return frame, z_depth.astype(np.float32)
+
+def rz(deg):
+    a = np.radians(deg)
+    return np.array([[np.cos(a), -np.sin(a), 0], [np.sin(a), np.cos(a), 0], [0, 0, 1]], dtype=np.float64)
+
+R_base = np.array([[0.0, -1.0, 0.0], [0.0, 0.0, -1.0], [1.0, 0.0, 0.0]], dtype=np.float64)   # looking along +X
+C_kf = np.array([0.0, 0.0, 1.5], dtype=np.float64)
+img_kf, dm_kf = render_wall_view(R_base, C_kf)
+anchor = OnlineAnchor(min_age_s=3.0)
+pose_kf = {"K": [520.0, 520.0, 320.0, 240.0], "R": R_base.ravel().tolist(), "C": C_kf.tolist(), "turnRate": 0.0}
+fix0 = anchor.step(img_kf, [], pose_kf, depth_map=dm_kf, now=100.0)
+# Camera moves slightly in real world (C_true, R_true), while ARCore drifts +0.65m X, -0.45m Y, +8 deg yaw
+R_true = R_base @ rz(-2.0)
+C_true = np.array([0.12, 0.08, 1.5], dtype=np.float64)
+img_later, _ = render_wall_view(R_true, C_true)
+R_drift = R_true @ rz(-8.0)   # camera forward drifted +8 deg CCW in XY (so R_cam = R_true @ Rz(-8))
+C_drift = C_true + np.array([0.65, -0.45, 0.0], dtype=np.float64)
+pose_drift = {"K": [520.0, 520.0, 320.0, 240.0], "R": R_drift.ravel().tolist(), "C": C_drift.tolist(), "turnRate": 0.0}
+fix1 = anchor.step(img_later, [], pose_drift, depth_map=None, now=104.0)   # 1st observation -> arms 2-frame agreement
+fix2 = anchor.step(img_later, [], pose_drift, depth_map=None, now=104.2)   # 2nd confirming frame -> returns damped correction
+if fix2:
+    cs, sn = np.cos(fix2["dtheta"]), np.sin(fix2["dtheta"])
+    cx_new = cs * C_drift[0] - sn * C_drift[1] + fix2["dx"]
+    cy_new = sn * C_drift[0] + cs * C_drift[1] + fix2["dy"]
+    # Invert 0.45 damping to check full recovered pose & forward vector direction
+    err_before = float(np.hypot(C_drift[0] - C_true[0], C_drift[1] - C_true[1]))
+    err_step = float(np.hypot(cx_new - C_true[0], cy_new - C_true[1]))
+    cx_full = C_drift[0] + (cx_new - C_drift[0]) / 0.45
+    cy_full = C_drift[1] + (cy_new - C_drift[1]) / 0.45
+    err_full = float(np.hypot(cx_full - C_true[0], cy_full - C_true[1]))
+    yaw_full_deg = float(np.degrees(fix2["dtheta"]) / 0.45)
+    # Rotating R_drift.T[:2,:2] (world forward) by +yaw_full_deg must align back onto R_true[2][:2]
+    c_f, s_f = np.cos(np.radians(yaw_full_deg)), np.sin(np.radians(yaw_full_deg))
+    fx_d, fy_d = R_drift[2, 0], R_drift[2, 1]
+    fwd_err = float(np.hypot((c_f * fx_d - s_f * fy_d) - R_true[2, 0], (s_f * fx_d + c_f * fy_d) - R_true[2, 1]))
+else:
+    err_before = err_step = err_full = fwd_err = 99.0
+    yaw_full_deg = 0.0
+ok(len(anchor.keyframes) == 1 and fix0 is None and fix1 is None and fix2 is not None
+   and fix2["inliers"] >= 24 and err_full < 0.12 and abs(yaw_full_deg + 8.0) < 1.2 and fwd_err < 0.02 and err_step < err_before,
+   f"OnlineAnchor RGB-D loop closure recovered ARCore drift cleanly (inl={fix2 and fix2['inliers']}, err_full={err_full:.3f}m, yaw={yaw_full_deg:.2f}deg, fwd_err={fwd_err:.4f})")
+
 print(f"\n{fails} FAILED" if fails else "\nall worker tests passed")
 sys.exit(1 if fails else 0)

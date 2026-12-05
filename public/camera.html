@@ -325,7 +325,7 @@ async function initCompute() {
   } catch (e) {}
 }
 
-async function detectViaServerOrFallback(source, sw, sh) {
+async function detectViaServerOrFallback(source, sw, sh, pose = null) {
   if (!gpuOffline) {
     let target = source;
     if (source.tagName === 'VIDEO' || Math.max(sw, sh) > DET_MAX_SIDE) {
@@ -339,7 +339,7 @@ async function detectViaServerOrFallback(source, sw, sh) {
     const blob = await new Promise(res => target.toBlob(res, 'image/jpeg', DET_JPEG_Q));
     if (!blob) return null;
     const encMs = performance.now() - tEnc;
-    const j = await client.detect(blob, { conf: S.minScore, objects: S.cls === 'all', outline: S.outline });
+    const j = await client.detect(blob, { conf: S.minScore, objects: S.cls === 'all', outline: S.outline, pose });
     if (j.dropped) return null;
     if (j.timing) lastLat = { encode: +encMs.toFixed(1), rtt: +(j.rtt || 0).toFixed(1), down: isFinite(j.down) ? +j.down.toFixed(1) : undefined, kb: +(blob.size / 1024).toFixed(1) };
     if (j.offline) { gpuOffline = true; loadLocalFallback(); }
@@ -349,7 +349,7 @@ async function detectViaServerOrFallback(source, sw, sh) {
       if (j.device) gpuDevice = j.device;
       if (j.ms) gpuMs = j.ms;
       if (!wasReady && gpuReady) toast('⚡ Server detector active (' + (gpuDevice || 'GPU') + ')', 3000);
-      return { dets: j.dets || [], w: j.w || target.width, h: j.h || target.height, ready: !!j.ready, bgStatic: !!j.bgStatic };
+      return { dets: j.dets || [], w: j.w || target.width, h: j.h || target.height, ready: !!j.ready, bgStatic: !!j.bgStatic, poseFix: j.poseFix || null };
     }
   }
   if (gpuOffline && detector) {
@@ -444,7 +444,7 @@ function processDetections(dets, cam, sx = 1, sy = sx, capTime, opts = {}) {
       if (w && o.cls === 'person' && o.tid != null && mode === 'xr') {
         w = parallax.refine(o.tid, G.onFloor(cam, fz), w, nowP);
       }
-      const badCloth = o.cls === 'person' && !o.kp && w && (w.h < 0.75 || w.h > 2.4);
+      const badCloth = o.cls === 'person' && !o.kp && ((gpuReady && !gpuOffline && o.score < 0.86) || (w && (w.h < 0.75 || w.h > 2.4)));
       if (w && !badCloth && !(w.dist > 14 && (w.sigR || 0) > 1.8)) o.world = w;
     }
     return o;
@@ -723,9 +723,19 @@ async function startXR() {
       const tCapX = client.serverNow();
       const camAtCap = cap.cam, capW = cap.W, capH = cap.H, camL = xr.localCam(cap);
       const capDepth = cap.depth || null, capTurn = cap.turnRate || 0;
-      detectViaServerOrFallback(img, img.width, img.height).then(res => {
+      const capPose = (camAtCap && camAtCap.R && xr.align) ? {
+        K: [+camAtCap.K.f.toFixed(1), +((camAtCap.K.fy || camAtCap.K.f)).toFixed(1), +camAtCap.K.cx.toFixed(1), +camAtCap.K.cy.toFixed(1), capW, capH],
+        R: camAtCap.R[0].concat(camAtCap.R[1], camAtCap.R[2]).map(v => +v.toFixed(5)),
+        C: camAtCap.C.map(v => +v.toFixed(4)),
+        turnRate: +capTurn.toFixed(1),
+      } : null;
+      detectViaServerOrFallback(img, img.width, img.height, capPose).then(res => {
         if (!res || !res.ready) return;
         if (xr && xr.setBgStatic) xr.setBgStatic(!!res.bgStatic);
+        if (res.poseFix && xr && xr.align) {
+          xr.applyCorrection(res.poseFix.dtheta, res.poseFix.dx, res.poseFix.dy);
+          sendPose();
+        }
         const dets = res.dets;
         const now = performance.now(); detFps = detFps * 0.8 + 0.2 * (1000 / Math.max(1, now - xrLastDet)); xrLastDet = now;
         const sx = capW / res.w, sy = capH / res.h;
