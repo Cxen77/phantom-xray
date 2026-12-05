@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.py[cod]
+node_modules/
+data/
+certs/
+*.pt
+*.onnx
+.DS_Store
+Thumbs.db
+Claude outputs/
+.env

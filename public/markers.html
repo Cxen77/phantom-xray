@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 16 16%22%3E%3Ccircle cx=%228%22 cy=%228%22 r=%226%22 fill=%22%23FFD400%22/%3E%3C/svg%3E">
+<title>EYE · printable tracking markers</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 0; color: #111; background: #eee; }
+  .no-print { padding: 16px 20px; background: #111; color: #eee; }
+  .no-print a, .no-print button { color: #111; background: #FFD400; border: 0; padding: 8px 14px; border-radius: 6px; font-weight: 700; cursor: pointer; text-decoration: none; }
+  .page { background: #fff; width: 210mm; min-height: 280mm; margin: 12px auto; padding: 12mm; box-sizing: border-box; display: flex; flex-direction: column; align-items: center; page-break-after: always; }
+  .cap { font: 600 13pt ui-monospace, monospace; margin-top: 8mm; text-align: center; }
+  .sub { font-size: 10pt; color: #555; margin-top: 2mm; text-align: center; max-width: 160mm; }
+  .up { font: 700 11pt system-ui; margin-bottom: 3mm; }
+  @media print { body { background: #fff; } .no-print { display: none; } .page { margin: 0; } @page { size: A4; margin: 0; } }
+</style>
+</head>
+<body>
+<div class="no-print">
+  <b>EYE tracking markers</b> — print at <b>100% / actual size</b> (no "fit to page"), then measure the black square with a ruler and enter that size on the dashboard.
+  &nbsp; <button onclick="print()">Print</button> &nbsp;
+  <label style="color:#eee">Black square size <input id="sz" type="number" value="150" min="40" max="155" style="width:60px"> mm</label>
+  <label style="color:#eee">&nbsp; Extra ids <input id="extra" value="" placeholder="e.g. 5,6" style="width:80px"></label>
+</div>
+<div id="pages"></div>
+<script src="/js/geom.js"></script>
+<script src="/js/markers.js"></script>
+<script>
+async function draw() {
+  let L = null;
+  try { L = (await (await fetch('/api/info')).json()).layout; } catch (e) {}
+  const list = ((L && L.markers) || []).map(m => ({ ...m }));
+  document.getElementById('extra').value.split(',').map(s => parseInt(s)).filter(n => n >= 0 && n < Markers.DICT.length)
+    .forEach(id => { if (!list.some(m => m.id === id)) list.push({ id }); });
+  if (!list.length) for (let i = 0; i < 4; i++) list.push({ id: i });
+  const mm = Math.min(155, +document.getElementById('sz').value || 150);
+  document.getElementById('pages').innerHTML = list.map(m => `
+    <div class="page">
+      <div class="up">▲ TOP ▲</div>
+      ${Markers.svg(m.id, mm)}
+      <div class="cap">EYE marker #${m.id} · black square ${(mm / 10).toFixed(1)} cm</div>
+      <div class="sub">${m.mount ? (m.mount === 'wall'
+        ? `Wall: centre at (${m.x}, ${m.y}) m, ${m.z} m above the floor, facing ${m.yaw}° (0° = +x, 90° = +y). TOP edge up.`
+        : `Floor: centre at (${m.x}, ${m.y}) m, flat, TOP edge pointing toward ${((m.yaw || 0) + 90) % 360}°.`) : 'Not in the layout yet — add it on the dashboard.'}
+      Keep it flat and uncovered. Measured size must be typed on the dashboard (Tracking markers → size).</div>
+    </div>`).join('');
+}
+document.getElementById('sz').oninput = draw; document.getElementById('extra').oninput = draw;
+draw();
+</script>
+</body>
+</html>

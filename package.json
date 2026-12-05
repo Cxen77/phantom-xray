@@ -1,0 +1,12 @@
+{
+  "name": "eye",
+  "version": "0.2.0",
+  "description": "Multi-camera see-through-walls prototype (EagleEye-style): shared 3D map, phone 6-DoF tracking, yellow x-ray overlays",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node test/geom.test.js && node test/markers.test.js && node test/detector_autocal.test.js"
+  },
+  "engines": { "node": ">=18" },
+  "license": "MIT"
+}

@@ -1,0 +1,402 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 16 16%22%3E%3Ccircle cx=%228%22 cy=%228%22 r=%226%22 fill=%22%23FFD400%22/%3E%3C/svg%3E">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>EYE · simulator</title>
+<link rel="stylesheet" href="/css/eye.css">
+<style>
+  body { margin: 0; padding: 12px; }
+  header { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; flex-wrap: wrap; }
+  #grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 10px; }
+  .v { position: relative; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: #000; }
+  .v canvas { width: 100%; display: block; }
+  .v .cap { position: absolute; left: 8px; top: 8px; font: 700 12px ui-monospace, monospace; background: #000a; padding: 3px 7px; border-radius: 4px; }
+  .v.you { border-color: var(--yel); }
+  #top { width: 100%; display: block; background: #0d0f13; border-radius: 10px; border: 1px solid var(--line); }
+  kbd { font: 11px ui-monospace; border: 1px solid #444; border-radius: 4px; padding: 1px 5px; }
+</style>
+</head>
+<body>
+<header>
+  <div class="logo">EYE<span>·</span>SIM</div>
+  <span class="muted small">Virtual cameras feed the real hub. Walls block their views; the yellow silhouettes come from the fused map, not from ground truth.</span>
+  <div style="flex:1"></div>
+  <button class="btn" id="bPause">Pause</button>
+  <button class="btn" id="bAdd">+ person</button>
+  <button class="btn" id="bWalls">Show sim walls + markers on dashboard</button>
+  <a class="btn" href="/" target="_blank">Dashboard</a>
+</header>
+<div class="muted small" style="margin-bottom:8px">You are <b style="color:var(--yel)">HELMET</b>: <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> move · <kbd>←</kbd><kbd>→</kbd> turn head · its pose is re-estimated every frame (like the helmet's SLAM). Click a yellow ghost to open the camera that sees it.</div>
+<div id="grid"></div>
+<h3 class="muted small" style="margin:14px 0 6px;letter-spacing:1.5px">GROUND TRUTH (top view — not shared with the cameras)</h3>
+<canvas id="top" height="300"></canvas>
+
+<script src="/js/geom.js"></script>
+<script src="/js/markers.js"></script>
+<script src="/js/hud.js"></script>
+<script src="/js/detector.js"></script>
+<script src="/js/eye-client.js"></script>
+<script src="/js/autocal.js"></script>
+<script>
+'use strict';
+const G = Geom;
+const VW = 960, VH = 540;
+const WALL_H = 2.6;
+const walls = [[3.2, -0.5, 3.2, 3.6], [5.6, 2.4, 5.6, 6.5], [3.2, 3.6, 4.4, 3.6]];
+// printed tracking markers stuck on the walls (same format as the real ones)
+const simMarkers = [
+  { id: 0, x: 3.19, y: 1.5, z: 1.45, yaw: 180, mount: 'wall', size: 0.25 },
+  { id: 1, x: 3.19, y: 0.2, z: 1.25, yaw: 180, mount: 'wall', size: 0.25 },
+  { id: 2, x: 3.19, y: 2.8, z: 1.25, yaw: 180, mount: 'wall', size: 0.25 },
+  { id: 3, x: 5.59, y: 4.6, z: 1.4, yaw: 180, mount: 'wall', size: 0.25 },
+];
+const ROOM = [-0.5, -0.5, 9, 6.5];
+const COLORS = ['#e46b5d', '#5db3e4', '#7ed36b', '#c38be8', '#e8b15d', '#e85da4'];
+
+// ---------------------------------------------------------------- scene
+const routes = [
+  [[4.2, 0.6], [4.6, 3.0], [7.8, 3.0], [7.8, 0.6]],
+  [[6.8, 5.6], [6.8, 3.6], [8.4, 4.6]],
+  [[1.0, 4.8], [2.6, 5.6], [4.6, 5.0], [4.6, 4.2]],
+  [[4.0, 1.5], [5.0, 1.0], [5.0, 2.0]],
+];
+const people = [];
+function addPerson() {
+  const i = people.length, route = routes[i % routes.length];
+  people.push({ route, seg: 0, p: route[0].slice(), speed: 0.8 + Math.random() * 0.6, h: 1.6 + Math.random() * 0.25, w: 0.5, color: COLORS[i % COLORS.length] });
+}
+addPerson(); addPerson(); addPerson();
+
+const cams = [
+  { id: 'sim-helmet', name: 'HELMET', C: [1.2, 1.0, 1.65], yaw: 0.25, pitch: -0.12, fov: 70, you: true },
+  { id: 'sim-corner', name: 'CORNER', C: [8.6, -0.3, 2.6], yaw: 2.2, pitch: -0.35, fov: 75 },
+  { id: 'sim-drone', name: 'DRONE', C: [4.5, 2.8, 9.0], yaw: Math.PI / 2, pitch: -1.35, fov: 80 },
+];
+
+function trueCam(c) {
+  const f = [Math.cos(c.pitch) * Math.cos(c.yaw), Math.cos(c.pitch) * Math.sin(c.yaw), Math.sin(c.pitch)];
+  return G.lookAt(c.C, [c.C[0] + f[0], c.C[1] + f[1], c.C[2] + f[2]], VW, VH, c.fov);
+}
+
+// Calibration the same way a person would do it: known floor points tapped in the image (with tap noise).
+function estimateCam(c, truth) {
+  const pts = [];
+  for (let x = -0.5; x <= 9; x += 0.5) for (let y = -0.5; y <= 6.5; y += 0.5) {
+    const q = G.project(truth, [x, y, 0]);
+    if (q[2] > 0.3 && q[0] > 20 && q[0] < VW - 20 && q[1] > 20 && q[1] < VH - 20) pts.push({ x, y, u: q[0], v: q[1] });
+  }
+  if (pts.length < 4) return null;
+  // pick 6 spread-out points
+  const pick = [];
+  const far = (p) => pick.length ? Math.min(...pick.map(q => Math.hypot(q.u - p.u, q.v - p.v))) : 1e9;
+  pick.push(pts[Math.floor(pts.length / 2)]);
+  while (pick.length < Math.min(6, pts.length)) { let best = null, bd = -1; for (const p of pts) { const d = far(p); if (d > bd) { bd = d; best = p; } } pick.push(best); }
+  const noisy = pick.map(p => ({ ...p, u: p.u + (Math.random() - 0.5) * 0.6, v: p.v + (Math.random() - 0.5) * 0.6 }));
+  return G.cameraFromPoints(noisy, VW, VH, c.fov + c.fovErr);
+}
+
+// ---------------------------------------------------------------- occlusion
+function segHit(ax, ay, bx, by, cx, cy, dx, dy) {
+  const r = (bx - ax) * (dy - cy) - (by - ay) * (dx - cx);
+  if (Math.abs(r) < 1e-9) return -1;
+  const s = ((cx - ax) * (dy - cy) - (cy - ay) * (dx - cx)) / r;
+  const t = ((cx - ax) * (by - ay) - (cy - ay) * (bx - ax)) / r;
+  return (s > 0 && s < 1 && t >= 0 && t <= 1) ? s : -1;
+}
+function blocked(C, P) {
+  for (const w of walls) {
+    const s = segHit(C[0], C[1], P[0], P[1], w[0], w[1], w[2], w[3]);
+    if (s > 0 && C[2] + s * (P[2] - C[2]) < WALL_H) return true;
+  }
+  return false;
+}
+function visibleFraction(truth, p) {
+  let vis = 0, n = 0;
+  for (const z of [0.05, 0.5, 0.9, 1.3, p.h - 0.1]) for (const dx of [-0.18, 0.18]) {
+    const P = [p.p[0] + dx, p.p[1], z]; n++;
+    const q = G.project(truth, P);
+    if (q[2] > 0.2 && q[0] >= 0 && q[0] < VW && q[1] >= 0 && q[1] < VH && !blocked(truth.C, P)) vis++;
+  }
+  return vis / n;
+}
+
+// ---------------------------------------------------------------- rendering of the virtual camera image
+function clipPoly(truth, poly) { // near-plane clip in camera coords, then project
+  const cs = poly.map(P => G.toCam(truth, P));
+  const out = [];
+  for (let i = 0; i < cs.length; i++) {
+    const a = cs[i], b = cs[(i + 1) % cs.length];
+    const ina = a[2] > 0.05, inb = b[2] > 0.05;
+    if (ina) out.push(a);
+    if (ina !== inb) { const t = (0.05 - a[2]) / (b[2] - a[2]); out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, 0.05]); }
+  }
+  const K = truth.K;
+  return out.map(c => [K.f * c[0] / c[2] + K.cx, K.f * c[1] / c[2] + K.cy]);
+}
+function fillPoly(ctx, pts, fill, stroke) {
+  if (pts.length < 3) return;
+  ctx.beginPath(); pts.forEach((p, i) => i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1])); ctx.closePath();
+  if (fill) { ctx.fillStyle = fill; ctx.fill(); }
+  if (stroke) { ctx.strokeStyle = stroke; ctx.stroke(); }
+}
+function renderScene(ctx, truth) {
+  const sky = ctx.createLinearGradient(0, 0, 0, VH); sky.addColorStop(0, '#30353d'); sky.addColorStop(1, '#1b1e23');
+  ctx.fillStyle = sky; ctx.fillRect(0, 0, VW, VH);
+  fillPoly(ctx, clipPoly(truth, [[-30, -30, 0], [40, -30, 0], [40, 40, 0], [-30, 40, 0]]), '#4a4640');
+  fillPoly(ctx, clipPoly(truth, [[ROOM[0], ROOM[1], 0], [ROOM[2], ROOM[1], 0], [ROOM[2], ROOM[3], 0], [ROOM[0], ROOM[3], 0]]), '#6d655a');
+  ctx.lineWidth = 1;
+  for (let x = Math.ceil(ROOM[0]); x <= ROOM[2]; x++) { const l = clipPoly(truth, [[x, ROOM[1], 0], [x, ROOM[3], 0], [x + 0.02, ROOM[3], 0], [x + 0.02, ROOM[1], 0]]); fillPoly(ctx, l, null, 'rgba(0,0,0,0.18)'); }
+  for (let y = Math.ceil(ROOM[1]); y <= ROOM[3]; y++) { const l = clipPoly(truth, [[ROOM[0], y, 0], [ROOM[2], y, 0], [ROOM[2], y + 0.02, 0], [ROOM[0], y + 0.02, 0]]); fillPoly(ctx, l, null, 'rgba(0,0,0,0.18)'); }
+  // objects sorted far -> near
+  const items = [];
+  walls.forEach(w => items.push({ d: distToSeg(truth.C, w), draw: () => {
+    const pts = clipPoly(truth, [[w[0], w[1], 0], [w[2], w[3], 0], [w[2], w[3], WALL_H], [w[0], w[1], WALL_H]]);
+    fillPoly(ctx, pts, '#9aa3ad', '#5b636c');
+    simMarkers.filter(m => distToSeg([m.x, m.y], w) < 0.05).forEach(m => drawMarker(ctx, truth, m));
+  } }));
+  people.forEach(p => !p.hidden && items.push({ d: Math.hypot(p.p[0] - truth.C[0], p.p[1] - truth.C[1]), draw: () => drawPerson(ctx, truth, p) }));
+  items.sort((a, b) => b.d - a.d).forEach(i => i.draw());
+}
+function drawMarker(ctx, truth, m) {
+  const F = Markers.markerFrame(m), s = m.size, g = Markers.cells(m.id);
+  const W3 = (a, b) => [0, 1, 2].map(i => F.O[i] + F.X[i] * a + F.Y[i] * b);
+  // only visible from the front
+  const v = [truth.C[0] - F.O[0], truth.C[1] - F.O[1], truth.C[2] - F.O[2]];
+  if (G.dot(v, F.Z) <= 0) return;
+  const q = (a0, b0, a1, b1) => clipPoly(truth, [W3(a0, b0), W3(a1, b0), W3(a1, b1), W3(a0, b1)]);
+  const e = s / 6;
+  fillPoly(ctx, q(-s / 2 - e, s / 2 + e, s / 2 + e, -s / 2 - e), '#f4f4f4');
+  for (let r = 0; r < 6; r++) for (let c = 0; c < 6; c++) if (!g[r][c]) {
+    const a0 = -s / 2 + c * e, b0 = s / 2 - r * e;
+    fillPoly(ctx, q(a0 - 0.0005, b0 + 0.0005, a0 + e + 0.0005, b0 - e - 0.0005), '#111');
+  }
+}
+function distToSeg(C, w) {
+  const [ax, ay, bx, by] = w, px = C[0], py = C[1];
+  const t = Math.max(0, Math.min(1, ((px - ax) * (bx - ax) + (py - ay) * (by - ay)) / ((bx - ax) ** 2 + (by - ay) ** 2)));
+  return Math.hypot(ax + t * (bx - ax) - px, ay + t * (by - ay) - py);
+}
+function drawPerson(ctx, truth, p) {
+  const q = G.objectQuad(truth, p.p[0], p.p[1], p.w, p.h);
+  if (!q.visible) return;
+  const [bl, br, tr, tl] = q.pts;
+  const L = (s, t) => [bl[0] + (br[0] - bl[0]) * s + ((tl[0] + (tr[0] - tl[0]) * s) - (bl[0] + (br[0] - bl[0]) * s)) * t,
+                       bl[1] + (br[1] - bl[1]) * s + ((tl[1] + (tr[1] - tl[1]) * s) - (bl[1] + (br[1] - bl[1]) * s)) * t];
+  fillPoly(ctx, [L(0.28, 0), L(0.72, 0), L(0.7, 0.5), L(0.3, 0.5)], '#2b3442');           // legs
+  fillPoly(ctx, [L(0.18, 0.48), L(0.82, 0.48), L(0.78, 0.8), L(0.22, 0.8)], p.color);         // torso
+  const hc = L(0.5, 0.895), ht = L(0.5, 1);
+  ctx.fillStyle = '#d9b38c'; ctx.beginPath(); ctx.arc(hc[0], hc[1], Math.max(1.5, Math.hypot(ht[0] - hc[0], ht[1] - hc[1])), 0, Math.PI * 2); ctx.fill();
+}
+
+// ---------------------------------------------------------------- views
+const grid = document.getElementById('grid');
+cams.forEach(c => {
+  const d = document.createElement('div'); d.className = 'v' + (c.you ? ' you' : '');
+  d.innerHTML = `<canvas width="${VW}" height="${VH}"></canvas><div class="cap">${c.name}</div>`;
+  grid.appendChild(d);
+  c.canvas = d.querySelector('canvas'); c.ctx = c.canvas.getContext('2d');
+  c.noise = [0]; c.fovErr = (Math.random() - 0.5) * 4; // realistic: the FOV guess is a bit off
+  c.stream = c.canvas.captureStream ? c.canvas.captureStream(15) : null;
+  c.client = new EyeClient({ role: 'camera', id: c.id, name: c.name, sim: true, getStream: () => c.stream });
+  c.dets = []; c.hits = []; c.pip = null;
+  c.autocal = new AutoCal({ client: c.client, onResult: (res) => { c.autoRes = res; c.autoBase = null; } });
+  c.client.on('autocal', (m) => setWalker(m.action === 'start'));
+  c.canvas.addEventListener('click', (ev) => {
+    const r = c.canvas.getBoundingClientRect(); const x = (ev.clientX - r.left) * VW / r.width, y = (ev.clientY - r.top) * VH / r.height;
+    const h = c.hits.find(h => x >= h.x && x <= h.x + h.w && y >= h.y && y <= h.y + h.h);
+    if (h) openPip(c, h.src);
+  });
+});
+async function openPip(c, src) {
+  if (c.pipEl) c.pipEl.remove();
+  const v = document.createElement('video'); v.muted = true; v.autoplay = true; v.playsInline = true;
+  v.style.cssText = 'position:absolute;right:8px;top:8px;width:34%;border:2px solid var(--yel);border-radius:6px;background:#000';
+  v.title = 'click to close'; v.onclick = () => { c.client.unwatch(src); v.remove(); c.pipEl = null; };
+  c.canvas.parentElement.appendChild(v); c.pipEl = v;
+  try { v.srcObject = await c.client.watch(src); v.play().catch(() => {}); } catch (e) { v.remove(); }
+}
+
+// ---------------------------------------------------------------- simulation loop
+let paused = false, last = performance.now(), detAcc = 0;
+const keys = {};
+addEventListener('keydown', e => { keys[e.key.toLowerCase()] = true; if (e.key.startsWith('Arrow')) e.preventDefault(); });
+addEventListener('keyup', e => { keys[e.key.toLowerCase()] = false; });
+
+function step(dt) {
+  for (const p of people) {
+    const tgt = p.route[(p.seg + 1) % p.route.length];
+    const dx = tgt[0] - p.p[0], dy = tgt[1] - p.p[1], d = Math.hypot(dx, dy);
+    if (d < 0.05) { p.seg = (p.seg + 1) % p.route.length; continue; }
+    const s = Math.min(d, p.speed * dt); p.p[0] += dx / d * s; p.p[1] += dy / d * s; p.phase = (p.phase || 0) + s * 4.2;
+  }
+  const you = cams[0];
+  if (keys['arrowleft']) you.yaw += 1.4 * dt;
+  if (keys['arrowright']) you.yaw -= 1.4 * dt;
+  const fx = Math.cos(you.yaw), fy = Math.sin(you.yaw), v = 1.6 * dt;
+  let nx = you.C[0], ny = you.C[1];
+  if (keys['w']) { nx += fx * v; ny += fy * v; } if (keys['s']) { nx -= fx * v; ny -= fy * v; }
+  if (keys['a']) { nx -= fy * v; ny += fx * v; } if (keys['d']) { nx += fy * v; ny -= fx * v; }
+  if (!walls.some(w => segHit(you.C[0], you.C[1], nx, ny, w[0], w[1], w[2], w[3]) > 0)) { you.C[0] = nx; you.C[1] = ny; }
+}
+
+function detect(c) {
+  const truth = c.truth, est = c.est;
+  c.dets = [];
+  for (const p of people) {
+    if (p.hidden || visibleFraction(truth, p) < 0.35 || Math.random() < 0.04) continue;
+    const q = G.objectQuad(truth, p.p[0], p.p[1], p.w, p.h);
+    const us = q.pts.map(a => a[0]), vs = q.pts.map(a => a[1]);
+    let x0 = Math.max(0, Math.min(...us)), x1 = Math.min(VW, Math.max(...us)), y0 = Math.max(0, Math.min(...vs)), y1 = Math.min(VH, Math.max(...vs));
+    const n = (s) => (Math.random() - 0.5) * s * (y1 - y0);
+    const bbox = [x0 + n(0.03), y0 + n(0.03), (x1 - x0) * (1 + (Math.random() - 0.5) * 0.06), (y1 - y0) * (1 + (Math.random() - 0.5) * 0.04)];
+    const kp = skeleton3D(p).map(P => { const q = G.project(truth, P); const vis = q[2] > 0.1 && !blocked(truth.C, P); return [q[0] + (Math.random() - .5) * 2, q[1] + (Math.random() - .5) * 2, vis ? 0.6 + Math.random() * 0.35 : 0.05]; });
+    const outline = BODY_OUTLINE.map(([s, t]) => [bbox[0] + s * bbox[2], bbox[1] + (1 - t) * bbox[3]]);
+    const d = { bbox, cls: 'person', score: 0.7 + Math.random() * 0.28, world: null, kp, outline, foot: EyeDetector.footPoint(kp, bbox) };
+    if (est && (bbox[1] + bbox[3] < VH * 0.985 || d.foot)) d.world = G.bboxToWorld(est, bbox, d.foot);
+    c.dets.push(d);
+  }
+  if (c.autocal.active) c.autocal.process(c.dets, G.intrinsics(VW, VH, c.fov + c.fovErr), [truth.R[0][2], truth.R[1][2], truth.R[2][2]], c.client.serverNow());
+  c.client.send({ type: 'dets', fps: 10, items: c.dets.filter(d => d.world).map(d => { const sh = EyeDetector.normShape(d); return { cls: d.cls, score: +d.score.toFixed(2),
+    x: +d.world.x.toFixed(3), y: +d.world.y.toFixed(3), h: +d.world.h.toFixed(2), w: +d.world.w.toFixed(2), dist: +d.world.dist.toFixed(2), kp: sh.kp, ol: sh.ol }; }) });
+}
+
+let poseAcc = 0;
+// walking skeleton (17 COCO joints) in world coordinates
+function skeleton3D(p) {
+  const tgt = p.route[(p.seg + 1) % p.route.length];
+  let fx = tgt[0] - p.p[0], fy = tgt[1] - p.p[1]; const n = Math.hypot(fx, fy) || 1; fx /= n; fy /= n;
+  const rx = fy, ry = -fx; // right-hand side
+  p.phase = (p.phase || 0);
+  const sw = Math.sin(p.phase) * 0.18, h = p.h;
+  const J = [[0, 0.93, 0.06], [-0.03, 0.95, 0.05], [0.03, 0.95, 0.05], [-0.07, 0.94, 0], [0.07, 0.94, 0], [-0.19, 0.82, 0], [0.19, 0.82, 0],
+    [-0.22, 0.63, sw], [0.22, 0.63, -sw], [-0.22, 0.48, sw * 1.6], [0.22, 0.48, -sw * 1.6], [-0.11, 0.52, 0], [0.11, 0.52, 0],
+    [-0.11, 0.29, -sw], [0.11, 0.29, sw], [-0.11, 0.05, -sw * 1.5], [0.11, 0.05, sw * 1.5]];
+  // COCO order uses the person's own left (= -right here)
+  return J.map(([lat, z, f]) => [p.p[0] - rx * lat + fx * f, p.p[1] - ry * lat + fy * f, z * h]);
+}
+const BODY_OUTLINE = [[0.30, 0], [0.44, 0], [0.5, 0.40], [0.56, 0], [0.70, 0], [0.66, 0.50], [0.86, 0.56], [0.84, 0.70],
+  [0.66, 0.78], [0.62, 0.86], [0.60, 0.97], [0.5, 1.0], [0.40, 0.97], [0.38, 0.86], [0.34, 0.78], [0.16, 0.70], [0.14, 0.56], [0.34, 0.50]];
+
+// after walk-around auto-calibration: pose = auto-cal result, rotation updates from the IMU, position held
+function autoPose(c) {
+  const K = G.intrinsics(VW, VH, c.fov + c.fovErr);
+  if (!c.autoBase) {
+    const up = [c.truth.R[0][2], c.truth.R[1][2], c.truth.R[2][2]];
+    const base = c.autocal.worldCam(K, up, c.autoRes);
+    if (!base) return;
+    c.autoBase = { cam: base, R0: c.truth.R };
+  }
+  const D = G.mat3Mul(c.truth.R, G.mat3T(c.autoBase.R0)); // camera rotation since calibration (gyro)
+  c.est = G.camFromRC(K, G.mat3Mul(D, c.autoBase.cam.R), c.autoBase.cam.C);
+  c.est.fov = c.fov + c.fovErr; c.est.reprojErr = c.autoRes.err;
+}
+// during auto-calibration a single person walks a route through every camera's view
+const WALK = [[2.6, 1.2], [2.6, 2.6], [2.2, 4.8], [5.0, 4.8], [5.0, 2.0], [7.5, 1.4], [5.0, 2.0], [5.0, 4.8], [2.2, 4.8], [2.6, 2.6]];
+let savedRoute = null;
+function setWalker(on) {
+  if (on && !savedRoute) {
+    savedRoute = { route: people[0].route, seg: people[0].seg, p: people[0].p.slice() };
+    people.forEach((p, i) => p.hidden = i > 0);
+    Object.assign(people[0], { route: WALK, seg: 0, p: WALK[0].slice(), speed: 0.9 });
+  } else if (!on && savedRoute) {
+    Object.assign(people[0], { route: savedRoute.route, seg: savedRoute.seg, p: savedRoute.p });
+    people.forEach(p => p.hidden = false); savedRoute = null;
+  }
+}
+
+// HELMET localises itself like a real phone: marker detection in its own image + IMU (gravity, gyro) between fixes
+function helmetPose(c, now) {
+  const fov = c.fov + c.fovErr;
+  const K = G.intrinsics(VW, VH, fov);
+  const gyroR = G.mat3Mul(Markers.expRot([(Math.random() - .5) * 0.002, (Math.random() - .5) * 0.002, (Math.random() - .5) * 0.002]), c.truth.R); // IMU rotation (tiny noise)
+  if (c.frameImg && (!c.lastMk || now - c.lastMk > 90)) {
+    c.lastMk = now;
+    const dets = Markers.detect(c.frameImg);
+    c.mkDets = dets; c.mkT = now;
+    const up = [c.truth.R[0][2], c.truth.R[1][2], c.truth.R[2][2]]; // accelerometer gravity
+    const sol = Markers.solve(dets, simMarkers, VW, VH, fov, { up, Rprior: c.est ? gyroR : null, priorWeight: 150, Cprior: c.est && c.est.C });
+    if (sol) { c.fixC = sol.cam.C; c.fixT = now; c.fixIds = sol.ids; }
+  }
+  if (!c.fixC) { c.est = null; return; }
+  c.est = G.camFromRC(K, gyroR, c.fixC); // rotation from IMU, position from the last marker fix
+  c.est.fov = fov; c.est.reprojErr = 0;
+}
+function frame(now) {
+  requestAnimationFrame(frame);
+  const dt = Math.min(0.1, (now - last) / 1000); last = now;
+  if (!paused) step(dt);
+  detAcc += dt; poseAcc += dt;
+  const doDet = detAcc > 0.1; if (doDet) detAcc = 0;
+  for (const c of cams) {
+    c.truth = trueCam(c);
+    if (c.autoRes) autoPose(c);
+    else if (c.you) helmetPose(c, now);
+    else if (!c.est || !c.estOnce) { c.est = estimateCam(c, c.truth); c.estOnce = true; }
+    if (doDet && !paused) detect(c);
+    if (poseAcc > 0.5) c.client.send({ type: 'pose', pose: c.est ? G.poseSummary(c.est) : null, fps: 10, res: VW + 'x' + VH,
+      track: c.you ? (c.fixT && now - c.fixT < 500 ? 'markers+IMU 6DoF' : 'IMU (marker lost)') : 'fixed (floor calib)', gyro: !!c.you });
+    renderScene(c.ctx, c.truth);
+    if (c.you) c.frameImg = c.ctx.getImageData(0, 0, VW, VH); // what the helmet camera "sees" (before the HUD)
+    const lw = 2.2;
+    if (c.you && c.mkDets && now - c.mkT < 300) HUD.drawMarkers(c.ctx, c.mkDets, 1.6);
+    HUD.tagLocal(c.dets, c.client.world);
+    HUD.drawLocal(c.ctx, c.dets, lw);
+    c.hits = HUD.drawGhosts(c.ctx, c.est, c.client.world, c.id, lw, now);
+    HUD.drawMinimap(c.ctx, c.est, c.client.world, { points: [], walls, markers: simMarkers }, c.id, VW - 190, VH - 190, 180, 1.6);
+    if (c.you) {
+      const age = c.fixT ? (now - c.fixT) / 1000 : 99;
+      const err = c.est ? Math.hypot(c.est.C[0] - c.C[0], c.est.C[1] - c.C[1], c.est.C[2] - c.C[2]) : NaN;
+      HUD.label(c.ctx, VW / 2, VH - 8, c.est ? (age < 0.3 ? `6DoF via marker #${c.fixIds} · pos error ${(err * 100).toFixed(0)} cm` : `IMU only (marker lost ${age.toFixed(1)}s) · pos error ${(err * 100).toFixed(0)} cm`) : 'looking for a marker…', '#111', 2.2, c.est && age < 0.3 ? '#3CF0FF' : '#FFD400');
+    }
+  }
+  if (poseAcc > 0.5) poseAcc = 0;
+  drawTop();
+}
+requestAnimationFrame(frame);
+window.__sim = { cams, people, walls };
+// the hub refuses simulated cameras unless Simulation is ON on the dashboard
+cams[0].client.on('sim-off', () => {
+  if (document.getElementById('simOff')) return;
+  paused = true;
+  const d = document.createElement('div'); d.id = 'simOff';
+  d.style.cssText = 'position:fixed;inset:0;background:#000d;display:flex;align-items:center;justify-content:center;z-index:50;font:16px system-ui;color:#eee;text-align:center';
+  d.innerHTML = '<div><div class="logo" style="margin-bottom:12px">EYE<span>·</span>SIM</div>Simulation is <b>OFF</b> — only real cameras are connected.<br><br>Turn it on from the dashboard (<b>Simulation: OFF</b> button), then <button class="btn" onclick="location.reload()">Reload</button></div>';
+  document.body.appendChild(d);
+  cams.forEach(c => { c.client.stopped = true; try { c.client.ws.close(); } catch (e) {} });
+});
+
+// ground truth top view
+const topCv = document.getElementById('top'), tctx = topCv.getContext('2d');
+function drawTop() {
+  const w = topCv.clientWidth; if (topCv.width !== w) topCv.width = w;
+  const H = topCv.height, k = Math.min(w / (ROOM[2] - ROOM[0] + 1), H / (ROOM[3] - ROOM[1] + 1));
+  const T = (x, y) => [(x - ROOM[0] + 0.5) * k, H - (y - ROOM[1] + 0.5) * k];
+  tctx.fillStyle = '#0d0f13'; tctx.fillRect(0, 0, w, H);
+  tctx.strokeStyle = '#1d2229'; for (let x = Math.ceil(ROOM[0]); x <= ROOM[2]; x++) { const a = T(x, ROOM[1]), b = T(x, ROOM[3]); tctx.beginPath(); tctx.moveTo(a[0], a[1]); tctx.lineTo(b[0], b[1]); tctx.stroke(); }
+  for (let y = Math.ceil(ROOM[1]); y <= ROOM[3]; y++) { const a = T(ROOM[0], y), b = T(ROOM[2], y); tctx.beginPath(); tctx.moveTo(a[0], a[1]); tctx.lineTo(b[0], b[1]); tctx.stroke(); }
+  tctx.strokeStyle = '#c9ced6'; tctx.lineWidth = 4; walls.forEach(wl => { const a = T(wl[0], wl[1]), b = T(wl[2], wl[3]); tctx.beginPath(); tctx.moveTo(a[0], a[1]); tctx.lineTo(b[0], b[1]); tctx.stroke(); });
+  tctx.lineWidth = 1;
+  cams.forEach(c => { const [u, v] = T(c.C[0], c.C[1]); tctx.fillStyle = c.you ? '#FFD400' : '#3CF0FF'; tctx.beginPath(); tctx.moveTo(u, v);
+    const hf = 2 * Math.atan(Math.tan(c.fov * Math.PI / 360) * (VW / Math.max(VW, VH))); tctx.globalAlpha = 0.18; tctx.arc(u, v, 4 * k, -c.yaw - hf / 2, -c.yaw + hf / 2); tctx.closePath(); tctx.fill(); tctx.globalAlpha = 1;
+    tctx.beginPath(); tctx.arc(u, v, 5, 0, 7); tctx.fill(); tctx.fillStyle = '#ddd'; tctx.font = '11px ui-monospace'; tctx.fillText(c.name, u + 7, v - 6); });
+  people.forEach(p => { const [u, v] = T(p.p[0], p.p[1]); tctx.fillStyle = p.color; tctx.beginPath(); tctx.arc(u, v, 6, 0, 7); tctx.fill(); });
+  // fused estimates (hollow) for comparison
+  const oc = cams.find(c => c.autoRes && c.autoRes.via === 'origin');
+  const toTruth = (x, y) => { if (!oc) return [x, y]; const f = oc.truth.forward, a = Math.atan2(f[1], f[0]); const c = Math.cos(a), s = Math.sin(a); return [oc.C[0] + c * x - s * y, oc.C[1] + s * x + c * y]; };
+  cams.forEach(c => { if (!c.autoRes || !c.est) return; const [x, y] = toTruth(c.est.C[0], c.est.C[1]); const [u, v] = T(x, y); tctx.strokeStyle = '#3f6'; tctx.lineWidth = 2; tctx.strokeRect(u - 7, v - 7, 14, 14); tctx.lineWidth = 1; });
+  people.forEach(p => { if (p.hidden) { const [u, v] = T(p.p[0], p.p[1]); tctx.fillStyle = '#0d0f13'; tctx.beginPath(); tctx.arc(u, v, 7, 0, 7); tctx.fill(); } });
+  (cams[0].client.world.tracks || []).forEach(t => { const [x0, y0] = toTruth(t.x, t.y); const [u, v] = T(x0, y0); tctx.strokeStyle = '#FFD400'; tctx.lineWidth = 2; tctx.beginPath(); tctx.arc(u, v, 9, 0, 7); tctx.stroke(); tctx.lineWidth = 1; });
+  tctx.fillStyle = '#8a93a0'; tctx.fillText('filled = true person · yellow ring = fused estimate · green square = auto-calibrated camera position', 8, 14);
+}
+
+document.getElementById('bPause').onclick = (e) => { paused = !paused; e.target.textContent = paused ? 'Resume' : 'Pause'; };
+document.getElementById('bAdd').onclick = addPerson;
+document.getElementById('bWalls').onclick = () => {
+  const L = cams[0].client.layout || { points: [] };
+  cams[0].client.send({ type: 'layout', layout: { ...L, points: L.points, walls, markers: simMarkers } });
+};
+</script>
+</body>
+</html>
