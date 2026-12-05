@@ -15,7 +15,8 @@ Phones join by opening a link, with no app install.
 ## Quick start
 
 ```bash
-cd eye
+git clone https://github.com/Cxen77/phantom-xray.git
+cd phantom-xray
 node server.js          # Node 18+ (22+ for the scripts and tests); no npm install needed
 ```
 
@@ -205,3 +206,7 @@ New files: `lib/align.js` (alignment solver), `test/align.test.js`. Licence note
 
 ## What is left
 See **[GPU_LAPTOP_STEPS.md](GPU_LAPTOP_STEPS.md)**: a step-by-step list for the GPU laptop and phones (any AI assistant can follow it).
+
+## License
+
+MIT. See [LICENSE](LICENSE).
