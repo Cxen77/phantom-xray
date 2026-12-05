@@ -88,10 +88,13 @@ Built on the Mac and covered by simulated tests. **Not yet run with real phones 
 | Certificates | Your own certificate is used when present (`EYE_CERT`/`EYE_KEY` or `certs/custom/`); `scripts/make_certs.sh` makes one with mkcert; phones install the authority from `/ca.crt` | — |
 | Backup detector offline | `scripts/vendor_fallback.js` (run by the setup scripts) saves TensorFlow.js + the 3 models (30 MB) on the hub; phones load them from there. Also fixed: BodyPix was loaded from an address that no longer exists and under the wrong name, so the backup outline never worked | headless Chrome: all 3 models load from the hub, 0 internet requests |
 
-**Still open:**
-- **UWB ranging between helmets (2b.7)** and **a native app (2b.8)**: these need hardware and a platform decision (which UWB module, iOS/Android app). Nothing to build until those are chosen.
-- **Learned features for the survey map** (SuperPoint + LightGlue / MASt3R): SIFT works on textured walls; plain painted walls need the learned matcher — try on the GPU laptop if relocalisation fails on real walls.
-- **An OSNet ONNX file** is not included (weights are published as PyTorch files on third-party mirrors); export one with torchreid and place it as above.
+**Still open:** everything left is listed, step by step, in **[GPU_LAPTOP_STEPS.md](GPU_LAPTOP_STEPS.md)** (install, measure with
+phones, optional upgrades). The hardware is one NVIDIA GPU laptop and phones, so **UWB ranging (2b.7) and a native app
+(2b.8) are dropped**: phones stay in the browser (Android: AR mode in Chrome; iPhone: camera mode placed by markers or
+the survey map).
+- **Plain walls**: if the survey map cannot place cameras, `EYE_SURVEY_SIFT_CONTRAST=0.01` or `EYE_SURVEY_FEATURES=disk`
+  (learned DISK features via kornia; written but only testable on the laptop) — steps in the laptop guide.
+- **An OSNet ONNX file** is not included: `scripts/export_reid.py` makes one from the official torchreid weights on the laptop and `scripts/check_reid.py` checks it (the export script could not be run on the Mac).
 - **Licence**: Ultralytics YOLO is AGPL-3.0; a closed or commercial product needs their licence or another model.
 
 ### Next test on the GPU laptop

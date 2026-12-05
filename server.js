@@ -115,7 +115,8 @@ function handler(req, res) {
     const cl = [...clients.values()];
     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
     return res.end(JSON.stringify({ ok: true, version: VERSION, uptime: Math.round(process.uptime()), cameras: cl.filter(c => c.role === 'camera').length,
-      viewers: cl.filter(c => c.role === 'viewer').length, tracks: fusion.tracks.size, detector: gpu.status, restarts: gpu.restarts, recording: recorder.on }));
+      viewers: cl.filter(c => c.role === 'viewer').length, tracks: fusion.tracks.size, detector: gpu.status, device: gpu.device || null, restarts: gpu.restarts, recording: recorder.on,
+      reid: !!gpu.reid, survey: { frames: survey.frames, points: survey.points, built: survey.built } }));
   }
   if (url === '/api/stats') {
     if (!allowed(req)) { res.writeHead(403); return res.end('join token needed'); }
@@ -671,6 +672,7 @@ async function pollGpu() {
     gpu.device = j.device || '';
     gpu.ms = +(j.ms_ema || 0).toFixed(1);
     gpu.status = gpu.ready ? 'ready' : (j.error ? 'error' : 'loading');
+    gpu.reid = !!j.reid;
     if (j.survey && !survey.busy) {
       const was = survey.built;
       survey.frames = j.survey.frames; survey.points = j.survey.points; survey.built = !!j.survey.built && j.survey.points > 0;

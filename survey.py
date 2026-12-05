@@ -28,6 +28,13 @@ MAX_REPROJ_PX = 2.5
 RATIO = 0.75               # Lowe's ratio test
 RELOC_MIN_INLIERS = 30
 RELOC_FOVS = list(range(50, 106, 5))   # lens angles tried (long image side) when the camera's lens is unknown
+# Feature type. "sift" (default, CPU, no download) works on walls with some texture. For plain painted walls try:
+#   EYE_SURVEY_SIFT_CONTRAST=0.01   (SIFT keeps weaker corners; default 0.04)
+#   EYE_SURVEY_FEATURES=disk        (learned DISK features via kornia on the GPU: pip install kornia; weights download once)
+# A map is tied to the feature type it was built with: changing the type means a new survey walk.
+FEATURES = os.environ.get("EYE_SURVEY_FEATURES", "sift").lower()
+SIFT_CONTRAST = float(os.environ.get("EYE_SURVEY_SIFT_CONTRAST", "0.04"))
+NFEATURES = int(os.environ.get("EYE_SURVEY_NFEATURES", "2000"))
 NEIGHBOURS = 5             # each key image is triangulated with this many nearby earlier ones (keeps long surveys fast)
 
 
@@ -46,10 +53,21 @@ def to_gray(img):
 
 
 class SurveyMap:
-    def __init__(self, root=None, nfeatures=2000):
+    def __init__(self, root=None, nfeatures=NFEATURES, features=None):
         self.root = root
         self.lock = threading.Lock()
-        self.sift = cv2.SIFT_create(nfeatures=nfeatures)
+        self.kind = (features or FEATURES).lower()
+        self.nfeatures = nfeatures
+        self.sift = cv2.SIFT_create(nfeatures=nfeatures, contrastThreshold=SIFT_CONTRAST) if self.kind == "sift" else None
+        self.disk = None
+        if self.kind == "disk":
+            import kornia.feature as KF   # noqa: F401  (fail early and clearly if kornia is missing)
+            import torch
+            self.torch = torch
+            self.dev = "cuda" if torch.cuda.is_available() else "cpu"
+            self.disk = KF.DISK.from_pretrained("depth").to(self.dev).eval()
+        elif self.kind != "sift":
+            raise ValueError(f"unknown EYE_SURVEY_FEATURES={self.kind} (use sift or disk)")
         self.frames = []          # [{K, R, C, kp (N,2), desc (N,128)}]
         self.points = np.zeros((0, 3), np.float32)
         self.desc = np.zeros((0, 128), np.float32)
@@ -63,6 +81,16 @@ class SurveyMap:
 
     # ------------------------------------------------------------------ features
     def _features(self, img):
+        if self.disk is not None:
+            t = self.torch
+            rgb = img[:, :, ::-1] if img.ndim == 3 else np.repeat(img[:, :, None], 3, 2)
+            x = t.from_numpy(np.ascontiguousarray(rgb)).permute(2, 0, 1).float().div(255.0)[None].to(self.dev)
+            with t.no_grad():
+                f = self.disk(x, n=self.nfeatures, pad_if_not_divisible=True)[0]
+            kp, desc = f.keypoints.cpu().numpy().astype(np.float32), f.descriptors.cpu().numpy().astype(np.float32)
+            if len(kp) < 8:
+                return np.zeros((0, 2), np.float32), np.zeros((0, 128), np.float32)
+            return kp, desc
         kps, desc = self.sift.detectAndCompute(to_gray(img), None)
         if desc is None or len(kps) < 8:
             return np.zeros((0, 2), np.float32), np.zeros((0, 128), np.float32)
@@ -272,8 +300,12 @@ class SurveyMap:
         if not self.root:
             return
         with self.lock:
-            u8 = lambda d: np.clip(np.rint(d), 0, 255).astype(np.uint8)   # SIFT values fit in a byte
-            np.savez(os.path.join(self.root, "map.npz"), points=self.points, desc=u8(self.desc), built_at=np.array([self.built_at]))
+            if self.kind == "sift":
+                u8 = lambda d: np.clip(np.rint(d), 0, 255).astype(np.uint8)   # SIFT values fit in a byte
+            else:
+                u8 = lambda d: d.astype(np.float16)                          # learned features: small floats
+            np.savez(os.path.join(self.root, "map.npz"), points=self.points, desc=u8(self.desc), built_at=np.array([self.built_at]),
+                     kind=np.array([self.kind]))
             meta = [{"K": f["K"], "R": f["R"].tolist(), "C": f["C"].tolist(), "n": int(len(f["kp"]))} for f in self.frames]
             kp = [f["kp"] for f in self.frames]
             dd = [u8(f["desc"]) for f in self.frames]
@@ -283,6 +315,11 @@ class SurveyMap:
     def load(self):
         try:
             z = np.load(os.path.join(self.root, "map.npz"))
+            kind = str(z["kind"][0]) if "kind" in z.files else "sift"
+            if kind != self.kind:
+                print(f"Survey map was built with {kind} features but EYE_SURVEY_FEATURES={self.kind}: ignoring it. Walk the survey again "
+                      f"(or set EYE_SURVEY_FEATURES={kind}).", flush=True)
+                return
             self.points, self.desc, self.built_at = z["points"], z["desc"].astype(np.float32), float(z["built_at"][0])
             self.index = None
         except (OSError, KeyError, ValueError):

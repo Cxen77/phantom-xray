@@ -202,3 +202,6 @@ New files: `lib/align.js` (alignment solver), `test/align.test.js`. Licence note
   its authority once from `https://<hub-ip>:8443/ca.crt`. Or set `EYE_CERT` and `EYE_KEY` to your own certificate files.
 - **Backup detector without internet.** `node scripts/vendor_fallback.js` (the setup scripts run it) saves the phone's
   backup detector (30 MB) on the hub, so phones load it from there.
+
+## What is left
+See **[GPU_LAPTOP_STEPS.md](GPU_LAPTOP_STEPS.md)**: a step-by-step list for the GPU laptop and phones (any AI assistant can follow it).
