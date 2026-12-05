@@ -16,26 +16,32 @@
   #reticle::after { content: ''; position: absolute; left: 50%; top: 50%; width: 4px; height: 4px; margin: -2px; background: var(--yel); border-radius: 50%; }
   .bar { position: fixed; left: 0; right: 0; top: 0; padding: calc(env(safe-area-inset-top) + 6px) 8px 6px; display: flex; gap: 6px;
          align-items: center; background: linear-gradient(#000c, #0000); z-index: 5; flex-wrap: wrap; }
-  .status { font: 600 12px ui-monospace, Menlo, monospace; color: #ddd; flex: 1; min-width: 160px; line-height: 1.45; }
+  .status { font: 500 12px var(--font-mono); color: #e6e9ee; flex: 1; min-width: 160px; line-height: 1.45; }
   .status b { color: var(--yel); }
-  .pill { font: 600 12px system-ui; padding: 7px 10px; border-radius: 999px; border: 1px solid #fff4; background: #0008; color: #fff; }
-  .pill.on { background: var(--yel); color: #111; border-color: var(--yel); }
-  #calib, #xrMark { position: fixed; left: 8px; right: 8px; top: calc(env(safe-area-inset-top) + 70px); padding: 10px 12px; background: #000b; border-radius: 10px;
-           color: #fff; z-index: 6; display: none; font: 14px system-ui; pointer-events: none; max-width: 520px; }
+  .pill { font: 500 12.5px var(--font-sans); height: 32px; padding: 0 12px; border-radius: 999px; border: 1px solid #ffffff26; background: #0b0e15b3;
+         color: #fff; -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); }
+  .pill:active { transform: translateY(1px); }
+  .pill.on { background: var(--primary); color: var(--primary-foreground); border-color: transparent; }
+  #calib, #xrMark { position: fixed; left: 8px; right: 8px; top: calc(env(safe-area-inset-top) + 70px); padding: 14px 16px; background: #0b0e15d9; border: 1px solid #ffffff1a; border-radius: 14px;
+           -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); color: #fff; z-index: 6; display: none; font: 14px var(--font-sans); pointer-events: none; max-width: 520px; }
   #calib button, #xrMark button { pointer-events: auto; }
   .crow { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
-  .big { font-size: 17px; font-weight: 700; } .big span { color: var(--yel); }
-  #pip { position: fixed; right: 8px; top: 74px; width: 38vw; max-width: 320px; border: 2px solid var(--yel); border-radius: 8px; overflow: hidden;
-         display: none; z-index: 7; background: #000; }
+  .big { font-size: 17px; font-weight: 600; } .big span { color: var(--yel); }
+  #pip { position: fixed; right: 8px; top: 74px; width: 38vw; max-width: 320px; border: 1px solid #ffffff33; border-radius: 12px; overflow: hidden;
+         display: none; z-index: 7; background: #000; box-shadow: var(--surface-shadow-raised); }
   #pip video { width: 100%; display: block; }
-  #pip .cap { position: absolute; left: 0; top: 0; right: 0; font: 700 11px ui-monospace, monospace; background: var(--yel); color: #111; padding: 3px 6px; display: flex; justify-content: space-between; }
-  #settings { position: fixed; left: 8px; right: 8px; top: 64px; background: #111e; border: 1px solid #333; border-radius: 12px; padding: 14px; color: #eee;
-              font: 14px system-ui; z-index: 8; display: none; max-width: 440px; margin: 0 auto; max-height: 80vh; overflow: auto; }
-  #settings label { display: flex; justify-content: space-between; align-items: center; margin: 8px 0; gap: 10px; }
+  #pip .cap { position: absolute; left: 0; top: 0; right: 0; font: 600 11px var(--font-mono); background: #0b0e15cc; color: var(--cam); padding: 4px 8px; display: flex; justify-content: space-between; }
+  #settings { position: fixed; left: 8px; right: 8px; top: 64px; background: var(--popover); border: 1px solid var(--border); border-radius: 16px; padding: 16px 18px; color: var(--foreground);
+              box-shadow: var(--surface-shadow-raised); font: 14px var(--font-sans); z-index: 8; display: none; max-width: 440px; margin: 0 auto; max-height: 80vh; overflow: auto; }
+  #settings b:first-child { font-size: 16px; font-weight: 600; display: block; margin-bottom: 6px; }
+  #settings label { display: flex; justify-content: space-between; align-items: center; margin: 0; padding: 10px 0; gap: 10px; border-top: 1px solid var(--border); font-weight: 500; }
+  #settings input[type=checkbox] { width: 18px; height: 18px; accent-color: var(--primary); }
+  #settings input[type=range] { accent-color: var(--primary); height: auto; border: 0; }
+  #settings label span { font: 500 12px var(--font-mono); color: var(--muted-foreground); min-width: 34px; text-align: right; }
   #settings input[type=range] { flex: 1; }
-  #toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: #000c; color: #fff; padding: 8px 14px; border-radius: 8px;
-           font: 13px system-ui; z-index: 9; display: none; max-width: 90vw; text-align: center; }
-  #arBtn { display: none; background: #1c2027; color: #fff; border: 1px solid var(--yel); }
+  #toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: var(--popover); color: var(--foreground); border: 1px solid var(--border); box-shadow: var(--surface-shadow-raised); padding: 9px 14px; border-radius: 10px;
+           font: 500 13px var(--font-sans); z-index: 9; display: none; max-width: 90vw; text-align: center; }
+  #arBtn { display: none; background: var(--secondary); color: var(--foreground); border: 1px solid var(--border); }
 </style>
 </head>
 <body>
@@ -95,6 +101,8 @@
   <label>Min confidence <input type="range" id="sScore" min="0.25" max="0.85" step="0.05"><span id="sScoreV"></span></label>
   <label>Show markers <input type="checkbox" id="sMk"></label>
   <label>Minimap <input type="checkbox" id="sMini"></label>
+  <label>Fixed camera (tripod / wall) <input type="checkbox" id="sFixed"></label>
+  <label>I carry this phone — show me to the team (AR) <input type="checkbox" id="sWorn"></label>
   <div class="crow"><button class="pill on" id="sClose">Close</button></div>
   <p class="muted small">FOV: phone main cameras are ~65–75° on the long side. If marker tracking puts you at the wrong distance, adjust it.</p>
 </div>
@@ -119,8 +127,9 @@ const store = {
 };
 const S = {
   name: qs.get('name') || store.get('name', ''), fov: +(qs.get('fov') || store.get('fov', 68)),
-  cls: store.get('cls2', 'person'), minScore: store.get('minScore4', 0.42), outline: store.get('outline', true),
+  cls: store.get('cls2', 'person'), minScore: store.get('minScore5', 0.35), outline: store.get('outline', true),
   mini: store.get('mini', true), grid: store.get('grid', false), showMk: store.get('showMk', true),
+  fixed: store.get('fixed', false), worn: store.get('worn', true),
 };
 const id = eyeStableId('cam');
 $('nameIn').value = S.name || ('CAM-' + id.slice(-3).toUpperCase());
@@ -129,6 +138,8 @@ const vid = $('vid'), canvas = $('view'), ctx = canvas.getContext('2d');
 let stream = null, client = null, detector = null, xr = null, mode = 'video';
 let localDets = [], detFps = 0, hits = [], xrCam = null, autocal = null, arOriginPending = false;
 const tracker = new PoseTracker({ fov: S.fov, getLayout: () => client && client.layout });
+tracker.fixed = S.fixed;
+tracker.onFov = (f) => { S.fov = Math.round(f); store.set('fov', S.fov); toast(`Lens measured from the markers: ${S.fov}° (was a guess before)`, 4000); };
 let calib = { active: false, idx: 0, taps: {} };
 let pipCam = null;
 
@@ -145,7 +156,16 @@ async function common() {
   try { if (navigator.wakeLock) await navigator.wakeLock.request('screen'); } catch (e) {}
   client = new EyeClient({ role: 'camera', id, name: S.name, getStream: () => stream });
   client.on('layout', onLayout);
+  client.on('world', (w) => {
+    for (const t of w.tracks || []) if (!t.coast && isFinite(t.tm) && t.seenBy.some(c => c !== id) && e2eSamples.length < 50) e2eSamples.push(+(w.rx - t.tm).toFixed(1));
+  });
   client.on('lost', (cid) => { if (cid === pipCam) closePip(); });
+  client.on('denied', (m) => { client.stopped = true; toast(m.why || 'Not allowed to join', 15000); });
+  client.on('align-correct', (m) => {   // the hub measured a small drift of this device against the shared map
+    if (!isFinite(m.dtheta) || !isFinite(m.dx) || !isFinite(m.dy)) return;
+    const done = mode === 'xr' ? (xr && xr.applyCorrection(m.dtheta, m.dx, m.dy)) : tracker.applyCorrection(m.dtheta, m.dx, m.dy);
+    if (done) { driftFixes++; sendPose(); }
+  });
   autocal = new AutoCal({ client, onResult: applyAutoCal });
   client.on('autocal', (m) => {
     if (m.action === 'start') toast(mode === 'xr' ? 'Auto-calibration: one person walk slowly through the views. Keep pointing at them.' :
@@ -159,7 +179,8 @@ async function common() {
       sendPose();
     }
   });
-  setInterval(sendPose, 500);
+  setInterval(() => { if (mode !== 'xr') sendPose(); }, 500);
+  setInterval(() => { if (mode === 'xr') sendPose(); }, 200);   // a carried device reports its own position 5 times a second
   initCompute();
   return true;
 }
@@ -183,6 +204,10 @@ $('arBtn').onclick = async () => {
 const capCanvas = document.createElement('canvas');
 const capCtx = capCanvas.getContext('2d');
 let gpuReady = false, gpuDevice = '', gpuOffline = false, gpuMs = 0;
+const DET_MAX_SIDE = 640, DET_JPEG_Q = 0.8;   // frame size/quality sent to the detector
+let driftFixes = 0;
+let lastLat = null;                            // latency of the last detection (sent with 'dets')
+const e2eSamples = [];                         // capture (other camera) -> arrival here, ms
 
 function loadScript(src) {
   return new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = rej; document.head.appendChild(s); });
@@ -216,28 +241,28 @@ async function initCompute() {
 async function detectViaServerOrFallback(source, sw, sh) {
   if (!gpuOffline) {
     let target = source;
-    if (source.tagName === 'VIDEO' || Math.max(sw, sh) > 480) {
-      const s = Math.min(1, 480 / Math.max(sw, sh));
+    if (source.tagName === 'VIDEO' || Math.max(sw, sh) > DET_MAX_SIDE) {
+      const s = Math.min(1, DET_MAX_SIDE / Math.max(sw, sh));
       const cw = Math.max(16, Math.round(sw * s)), ch = Math.max(16, Math.round(sh * s));
       if (capCanvas.width !== cw || capCanvas.height !== ch) { capCanvas.width = cw; capCanvas.height = ch; }
       capCtx.drawImage(source, 0, 0, cw, ch);
       target = capCanvas;
     }
-    const blob = await new Promise(res => target.toBlob(res, 'image/jpeg', 0.68));
+    const tEnc = performance.now();
+    const blob = await new Promise(res => target.toBlob(res, 'image/jpeg', DET_JPEG_Q));
     if (!blob) return null;
-    const q = `/api/detect?cam=${encodeURIComponent(id)}&conf=${S.minScore}&objects=${S.cls === 'all' ? 1 : 0}&outline=${S.outline ? 1 : 0}`;
-    const r = await fetch(q, { method: 'POST', body: blob });
-    if (r.ok) {
-      const j = await r.json();
-      if (j.offline) { gpuOffline = true; loadLocalFallback(); }
-      else {
-        const wasReady = gpuReady;
-        gpuReady = !!j.ready;
-        if (j.device) gpuDevice = j.device;
-        if (j.ms) gpuMs = j.ms;
-        if (!wasReady && gpuReady) toast('⚡ YOLO GPU active (' + (gpuDevice || 'CUDA') + ')', 3000);
-        return { dets: j.dets || [], w: j.w || target.width, h: j.h || target.height, ready: !!j.ready };
-      }
+    const encMs = performance.now() - tEnc;
+    const j = await client.detect(blob, { conf: S.minScore, objects: S.cls === 'all', outline: S.outline });
+    if (j.dropped) return null;
+    if (j.timing) lastLat = { encode: +encMs.toFixed(1), rtt: +(j.rtt || 0).toFixed(1), down: isFinite(j.down) ? +j.down.toFixed(1) : undefined, kb: +(blob.size / 1024).toFixed(1) };
+    if (j.offline) { gpuOffline = true; loadLocalFallback(); }
+    else {
+      const wasReady = gpuReady;
+      gpuReady = !!j.ready;
+      if (j.device) gpuDevice = j.device;
+      if (j.ms) gpuMs = j.ms;
+      if (!wasReady && gpuReady) toast('⚡ Server detector active (' + (gpuDevice || 'GPU') + ')', 3000);
+      return { dets: j.dets || [], w: j.w || target.width, h: j.h || target.height, ready: !!j.ready };
     }
   }
   if (gpuOffline && detector) {
@@ -276,9 +301,11 @@ function processDetections(dets, cam, sx = 1, sy = sx, capTime) {
       kp: d.kp ? d.kp.map(k => [+(k[0] / W).toFixed(3), +(k[1] / H).toFixed(3), +k[2].toFixed(2)]) : null,
       ol: d.outline ? d.outline.filter((_, i) => i % 2 === 0).map(p => [+(p[0] / W).toFixed(3), +(p[1] / H).toFixed(3)]) : null,
     }));
-    client.send({ type: 'dets', t: Math.round(capTime || client.serverNow()), fps: +detFps.toFixed(1), preview, items: out.filter(d => d.world && d.world.dist < 45).map(d => {
+    const lat = lastLat ? { ...lastLat, cap_to_dets: +(client.serverNow() - (capTime || client.serverNow())).toFixed(1) } : undefined;
+    lastLat = null;
+    client.send({ type: 'dets', t: Math.round(capTime || client.serverNow()), fps: +detFps.toFixed(1), lat, preview, items: out.filter(d => d.world && d.world.dist < 45).map(d => {
       const sh = EyeDetector.normShape(d, d.worldBox || d.bbox);
-      return { cls: d.cls, score: +d.score.toFixed(2), x: +d.world.x.toFixed(3), y: +d.world.y.toFixed(3), h: +d.world.h.toFixed(2), w: +d.world.w.toFixed(2),
+      return { cls: d.cls, score: +d.score.toFixed(2), tid: d.tid, app: d.app, x: +d.world.x.toFixed(3), y: +d.world.y.toFixed(3), h: +d.world.h.toFixed(2), w: +d.world.w.toFixed(2),
         dist: +d.world.dist.toFixed(2), ux: d.world.ux != null ? +d.world.ux.toFixed(3) : undefined, uy: d.world.uy != null ? +d.world.uy.toFixed(3) : undefined,
         sigR: d.world.sigR != null ? +d.world.sigR.toFixed(2) : undefined, sigT: d.world.sigT != null ? +d.world.sigT.toFixed(2) : undefined,
         kp: sh.kp, ol: sh.ol };
@@ -311,7 +338,14 @@ async function detectLoop() {
 function sendPose() {
   if (!client) return;
   const cam = currentCam();
+  const isXr = mode === 'xr';
+  // anchor: this camera's place on the map comes from something fixed (marker, taped points, a locked tripod)
+  const anchor = isXr ? !!(xr && xr.align && ['marker', 'floor points', 'auto-origin'].includes(xr.alignSource))
+    : !!cam && (tracker.fixed || tracker.source === 'manual' || (tracker.source === 'markers' && performance.now() - tracker.lastFix < 3000));
+  const loc = isXr && xr ? xr.localPos() : null;
   client.send({ type: 'pose', name: S.name, pose: cam ? G.poseSummary(cam) : null, fps: +detFps.toFixed(1), gyro: tracker.imu,
+    t: Math.round(client.serverNow()), anchor, worn: isXr && S.worn, loc: loc ? loc.map(v => +v.toFixed(3)) : undefined, fixes: driftFixes || undefined,
+    e2e: e2eSamples.splice(0),
     ar: mode === 'xr',
     track: mode === 'xr' ? (xr && xr.align ? 'AR/' + xr.alignSource : 'AR (not aligned)') : tracker.status(),
     res: mode === 'xr' ? 'AR' : (vid.videoWidth ? vid.videoWidth + 'x' + vid.videoHeight : null) });
@@ -322,8 +356,8 @@ function applyAutoCal(res) {
   if (mode === 'xr') {
     if (!xr) return;
     xr.align = { theta: res.theta, b: [res.tx, res.ty, xr.floorOffset()], mirror: false, err: res.err };
-    xr.alignSource = res.auto ? 'auto-AR' : 'auto-cal';
-    toast(`Auto-aligned to 3D map ✓ (±${(res.err * 100).toFixed(0)} cm). You can walk around now.`, 5000);
+    xr.alignSource = res.via === 'sighting' ? 'sighting' : res.auto ? 'auto-AR' : 'auto-cal';
+    toast((res.via === 'sighting' ? 'Another camera saw you — aligned to the shared map ✓' : 'Auto-aligned to 3D map ✓') + ` (±${(res.err * 100).toFixed(0)} cm). You can walk around now.`, 5000);
     sendPose();
     return;
   }
@@ -430,10 +464,11 @@ function render(now) {
   if (canvas.width !== W || canvas.height !== H) { canvas.width = W; canvas.height = H; if (Object.keys(calib.taps).length) rebuildManual(); }
   tracker.fov = S.fov;
   tracker.feed(vid);
+  if (tracker.moved() && now - (render.movedT || 0) > 8000) { render.movedT = now; toast('This fixed camera was moved — calibrate it again (or turn off “Fixed camera” in ⚙︎).', 6000); }
   const cam = tracker.current();
   ctx.drawImage(vid, 0, 0, W, H);
   const lw = Math.max(1.5, Math.min(W, H) / 300);
-  const world = client ? client.world : { tracks: [], cams: [] };
+  const world = client ? client.predictedWorld() : { tracks: [], cams: [] };
   const layout = client ? client.layout : null;
   if (cam && (S.grid || calib.active)) drawGrid(ctx, cam, lw, layout);
   if (calib.active && layout) drawCalib(lw, layout, cam);
@@ -441,8 +476,9 @@ function render(now) {
   if (!calib.active) {
     HUD.tagLocal(localDets, world);
     HUD.drawLocal(ctx, localDets, lw, now);
-    hits = HUD.drawGhosts(ctx, cam, world, id, lw, now);
+    hits = HUD.drawGhosts(ctx, cam, world, id, lw, now, localDets);
     if (S.mini && cam) HUD.drawMinimap(ctx, cam, world, layout, id, W - Math.min(W, H) * 0.34 - lw * 6, H - Math.min(W, H) * 0.34 - lw * 6, Math.min(W, H) * 0.34, lw);
+    if (!cam) HUD.notLocalized(ctx, world, id, W, H, lw);
   }
   $('status').innerHTML = statusLine(cam, (autocal && autocal.status() && (autocal.active || tracker.source === 'auto')) ? autocal.status() : tracker.status());
 }
@@ -512,7 +548,7 @@ async function startXR() {
             return w && isFinite(w.x) && w.dist < 12 && (w.sigR || 0) < 1.2 ? [w.x, w.y] : null;
           });
           if (autocal && autocal.active) {
-            autocal.pushLocal(pts.length === 1 ? pts : [], tCapX);
+            autocal.pushLocal(pts, tCapX, dets.filter(d => d.cls === 'person').map(d => d.tid));
           } else if (!xr.align && pts.length === 1 && pts[0]) {
             xrBgBuf.push({ t: Math.round(tCapX), x: +pts[0][0].toFixed(4), y: +pts[0][1].toFixed(4) });
             const nowMs = performance.now();
@@ -525,6 +561,7 @@ async function startXR() {
       }).catch(() => {}).finally(() => xrDetBusy = false);
     } });
   xr.onEnd = () => location.reload();
+  xr.onReset = (kept) => { toast(kept ? 'AR map re-based — alignment kept.' : 'AR tracking restarted — re-aligning to the shared map…', 4000); sendPose(); };
   try { await xr.start(); if (arOriginPending && xr.setAutoOrigin()) { arOriginPending = false; sendPose(); } toast(xr.cameraAccess ? 'AR tracking on. Hold 2nd phone beside origin or look at same person for 3s to align.' : 'AR tracking on (no camera access on this phone: detection off, ghosts only). Tap Align.', 6000); }
   catch (e) { toast('AR failed: ' + e.message, 6000); setTimeout(() => location.reload(), 2500); }
 }
@@ -532,21 +569,21 @@ function drawXR(cam, info) {
   const W = xc.width, H = xc.height, now = performance.now();
   xctx.clearRect(0, 0, W, H);
   const lw = Math.max(1.5, Math.min(W, H) / 300);
-  const world = client ? client.world : { tracks: [], cams: [] };
+  const world = client ? client.predictedWorld() : { tracks: [], cams: [] };
   const layout = client ? client.layout : null;
   if (cam && S.grid) drawGrid(xctx, cam, lw, layout);
   HUD.tagLocal(localDets, world); HUD.drawLocal(xctx, localDets, lw, now);
   if (cam) {
-    hits = HUD.drawGhosts(xctx, cam, world, id, lw, now);
+    hits = HUD.drawGhosts(xctx, cam, world, id, lw, now, localDets);
     if (S.mini) HUD.drawMinimap(xctx, cam, world, layout, id, W - Math.min(W, H) * 0.34 - lw * 6, H - Math.min(W, H) * 0.34 - lw * 6, Math.min(W, H) * 0.34, lw);
-  }
+  } else HUD.notLocalized(xctx, world, id, W, H, lw);
   const hasPts = !!(layout && layout.points && layout.points.length);
   $('reticle').style.display = ($('xrMark').style.display === 'block' && hasPts) ? 'block' : 'none';
   $('reticle').style.borderColor = info.hit ? 'var(--yel)' : '#f55';
   const t = (!info.tracking && info.recovering) ? 'AR holding pose (move slowly / show floor or wall)'
     : !info.tracking ? 'AR: tracking lost (aim at textured wall or floor)'
     : !info.aligned ? 'AR · auto-aligning (look at same person, or tap Align)'
-    : 'AR 6-DoF · aligned by ' + xr.alignSource;
+    : 'AR 6-DoF · aligned by ' + xr.alignSource + (driftFixes ? ` · ${driftFixes} drift fixes` : '');
   $('xrStatus').innerHTML = statusLine(cam, t);
 }
 function xrMsg() {
@@ -587,14 +624,16 @@ $('bSet').onclick = () => {
   $('settings').style.display = 'block';
   $('sName').value = S.name; $('sFov').value = S.fov; $('sFovV').textContent = S.fov + '°';
   $('sCls').value = S.cls; $('sScore').value = S.minScore; $('sScoreV').textContent = S.minScore;
-  $('sOutline').checked = S.outline; $('sMini').checked = S.mini; $('sMk').checked = S.showMk;
+  $('sOutline').checked = S.outline; $('sMini').checked = S.mini; $('sMk').checked = S.showMk; $('sFixed').checked = S.fixed; $('sWorn').checked = S.worn;
 };
 $('sClose').onclick = () => $('settings').style.display = 'none';
 $('sName').onchange = () => { S.name = $('sName').value.trim() || S.name; store.set('name', S.name); if (client) client.name = S.name; sendPose(); };
 $('sFov').oninput = () => { S.fov = +$('sFov').value; $('sFovV').textContent = S.fov + '°'; store.set('fov', S.fov); if (tracker.source === 'manual') rebuildManual(); };
 $('sCls').onchange = () => { S.cls = $('sCls').value; store.set('cls2', S.cls); detector && detector.setOptions({ objects: S.cls === 'all' }); };
 $('sOutline').onchange = () => { S.outline = $('sOutline').checked; store.set('outline', S.outline); if (detector) detector.opts.outline = S.outline; };
-$('sScore').oninput = () => { S.minScore = +$('sScore').value; $('sScoreV').textContent = S.minScore; store.set('minScore4', S.minScore); detector && detector.setOptions({ minScore: S.minScore }); };
+$('sScore').oninput = () => { S.minScore = +$('sScore').value; $('sScoreV').textContent = S.minScore; store.set('minScore5', S.minScore); detector && detector.setOptions({ minScore: S.minScore }); };
+$('sFixed').onchange = () => { S.fixed = $('sFixed').checked; store.set('fixed', S.fixed); tracker.fixed = S.fixed; tracker.upAtFix = tracker.up(); toast(S.fixed ? 'Fixed camera: its pose is locked. Do not move the phone.' : 'Fixed camera off: the motion sensor follows the phone again.'); sendPose(); };
+$('sWorn').onchange = () => { S.worn = $('sWorn').checked; store.set('worn', S.worn); sendPose(); };
 $('sMini').onchange = () => { S.mini = $('sMini').checked; store.set('mini', S.mini); };
 $('sMk').onchange = () => { S.showMk = $('sMk').checked; store.set('showMk', S.showMk); };
 </script>

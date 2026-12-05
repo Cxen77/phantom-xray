@@ -59,25 +59,66 @@
       return G.mat3Vec(G.mat3T(D), upDev);
     }
 
-    /** Current best camera estimate. */
+    /** Current best camera estimate. A fixed camera keeps its solved pose: the motion sensor's compass
+     *  direction drifts over minutes, which would slowly turn a camera that is not moving at all. */
     current() {
+      if (this.fixed && this.cam) return this.cam;
       if (this.anchor && this.ori && this.imu) { try { return this.anchor(this.ori); } catch (e) {} }
       return this.cam;
+    }
+
+    /** Fixed cameras: has the phone been bumped or moved since its pose was solved? (gravity direction changed) */
+    moved() {
+      const up = this.up();
+      if (!this.fixed || !this.cam || !up) return false;
+      if (!this.upAtFix) { this.upAtFix = up; return false; }
+      const d = up[0] * this.upAtFix[0] + up[1] * this.upAtFix[1] + up[2] * this.upAtFix[2];
+      return d < Math.cos(6 * Math.PI / 180);
+    }
+
+    /** The hub found a small drift: world' = R(dtheta) * world + (dx, dy). */
+    applyCorrection(dtheta, dx, dy) {
+      const cam = this.cam; if (!cam || this.source === 'markers') return false;
+      const c = Math.cos(dtheta), s = Math.sin(dtheta);
+      const RzT = [[c, s, 0], [-s, c, 0], [0, 0, 1]];                       // world <- world'
+      const C = [c * cam.C[0] - s * cam.C[1] + dx, s * cam.C[0] + c * cam.C[1] + dy, cam.C[2]];
+      const next = G.camFromRC(cam.K, G.mat3Mul(cam.R, RzT), C);
+      next.fov = cam.fov; next.reprojErr = cam.reprojErr;
+      this.cam = next;
+      this.anchor = this.ori && this.imu ? G.gyroAnchor(next, this.ori, this.screenAngle) : null;
+      return true;
     }
 
     status() {
       if (!this.cam) return this.hasMarkers() ? 'looking for a marker…' : 'not localized';
       const age = (performance.now() - this.lastFix) / 1000;
       if (this.source === 'markers') return age < 0.5 ? `6DoF via marker #${(this.cam.markerIds || []).join(',')}` : `IMU (marker lost ${age.toFixed(0)}s)`;
+      if (this.fixed) return (this.source === 'auto' ? 'auto-calibrated' : 'calibrated') + ' · fixed';
       if (this.source === 'auto') return this.imu ? 'auto-calibrated + IMU' : 'auto-calibrated';
       return this.imu ? 'manual calib + IMU' : 'manual calib';
+    }
+
+    /** With two or more markers in view, measure the real lens angle instead of trusting the default guess. */
+    _learnFov(L, p) {
+      const now = performance.now();
+      if (this.markerDets.length < 2 || now - (this.fovT || 0) < 2000) return;
+      this.fovT = now;
+      const est = M.estimateFov(this.markerDets, L.markers, p.W, p.H, { up: this.up() });
+      if (!est) return;
+      const h = this.fovHist || (this.fovHist = []);
+      h.push(est.fov); if (h.length > 7) h.shift();
+      if (h.length < 3) return;
+      const sorted = h.slice().sort((a, b) => a - b), med = sorted[sorted.length >> 1];
+      if (sorted[sorted.length - 1] - sorted[0] > 5 || Math.abs(med - this.fov) < 2) return;   // not settled, or already right
+      this.fov = med;
+      this.onFov && this.onFov(med);
     }
 
     hasMarkers() { const L = this.getLayout(); return !!(L && L.markers && L.markers.length); }
 
     /** Manual floor calibration result. */
     setManual(cam) {
-      this.cam = cam; this.source = cam ? 'manual' : null; this.lastFix = performance.now();
+      this.cam = cam; this.source = cam ? 'manual' : null; this.lastFix = performance.now(); this.upAtFix = this.up();
       this.anchor = cam && this.ori ? G.gyroAnchor(cam, this.ori, this.screenAngle) : null;
     }
 
@@ -104,6 +145,7 @@
       this.markerDetsT = performance.now();
       if (!this.markerDets.length) return;
       const L = this.getLayout();
+      this._learnFov(L, p);
       const pred = this.current();
       const sol = M.solve(this.markerDets, L.markers, p.W, p.H, this.fov, {
         up: this.up(), Rprior: pred && this.source === 'markers' && performance.now() - this.lastFix < 3000 ? pred.R : null,
@@ -115,7 +157,7 @@
         const prev = this.cam.C, jump = Math.hypot(cam.C[0] - prev[0], cam.C[1] - prev[1], cam.C[2] - prev[2]);
         if (jump < 0.5) { const a = 0.6; cam = G.camFromRC(cam.K, cam.R, cam.C.map((v, i) => a * v + (1 - a) * prev[i])); cam.fov = this.fov; cam.markerIds = sol.ids; cam.reprojErr = sol.rms; }
       }
-      this.cam = cam; this.source = 'markers'; this.lastFix = performance.now();
+      this.cam = cam; this.source = 'markers'; this.lastFix = performance.now(); this.upAtFix = this.up();
       this.anchor = this.ori && this.imu ? G.gyroAnchor(cam, p.ori || this.ori, this.screenAngle) : null;
     }
   }

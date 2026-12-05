@@ -65,11 +65,13 @@
         if (w && w.h > 0.2 && w.h < 8 && !w.steep) { this.ratios.push(w.h); if (this.ratios.length > 80) this.ratios.shift(); }
       }
       if (this.ratios.length >= 5) this.h = this.personH / median(this.ratios);
-      // footsteps of the walker (only frames with exactly one person -> unambiguous)
-      if (people.length === 1) {
+      // footsteps of everyone in view. Each person carries this camera's own track id (k) so the hub can
+      // match people between cameras; without ids (on-device detector) only single-person frames are safe.
+      const usable = people.every(d => d.tid != null) ? people.slice(0, 4) : (people.length === 1 ? people : []);
+      for (const d of usable) {
         // midZ 0 keeps positions scale-invariant (they scale exactly with the unknown height)
-        const w = G.bboxToWorld(cam1, people[0].bbox, people[0].foot, { midZ: 0 });
-        if (w && isFinite(w.x) && Math.hypot(w.x, w.y) < 40) { this.buf.push({ t: Math.round(tServer), x: +w.x.toFixed(4), y: +w.y.toFixed(4) }); this.n++; if (w.steep) this.steep++; }
+        const w = G.bboxToWorld(cam1, d.bbox, d.foot, { midZ: 0 });
+        if (w && isFinite(w.x) && Math.hypot(w.x, w.y) < 40) { this.buf.push({ t: Math.round(tServer), x: +w.x.toFixed(4), y: +w.y.toFixed(4), k: d.tid || 0 }); this.n++; if (w.steep) this.steep++; }
       }
       const now = performance.now();
       if (now - this.lastSend > 400 && (this.buf.length || this.h)) {
@@ -79,10 +81,13 @@
     }
 
     /** AR-mode phones: already metric & level (XR space) -> push the walker's local position directly (h = 1). */
-    pushLocal(people, tServer) {
+    pushLocal(people, tServer, tids) {
       if (!this.active) return;
       this.h = 1;
-      if (people.length === 1 && people[0]) { this.buf.push({ t: Math.round(tServer), x: +people[0][0].toFixed(4), y: +people[0][1].toFixed(4) }); this.n++; }
+      const ok = tids && tids.length === people.length && tids.every(t => t != null);
+      (ok ? people.slice(0, 4) : people.length === 1 ? people : []).forEach((p, i) => {
+        if (p) { this.buf.push({ t: Math.round(tServer), x: +p[0].toFixed(4), y: +p[1].toFixed(4), k: ok ? tids[i] : 0 }); this.n++; }
+      });
       const now = performance.now();
       if (now - this.lastSend > 400) { this.lastSend = now; this.client.send({ type: 'autocal-samples', h: 1, fixedScale: true, items: this.buf.splice(0) }); }
     }

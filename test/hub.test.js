@@ -1,0 +1,163 @@
+// Run: node test/hub.test.js   (Node 22+ for the WebSocket client part; older Node runs the unit part only)
+// Starts the real hub (server.js) against a fake detection worker and checks the camera -> detector ->
+// fusion -> world path, latency stats, shape versioning and the coasting track life cycle.
+'use strict';
+const http = require('http');
+const path = require('path');
+const { spawn } = require('child_process');
+const { Fusion } = require('../lib/fusion');
+const { Rolling } = require('../lib/stats');
+
+let fails = 0;
+const ok = (cond, msg) => { console.log((cond ? 'PASS ' : 'FAIL ') + msg); if (!cond) fails++; };
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+
+// ---------------------------------------------------------------- unit: stats
+const r = new Rolling(100);
+for (let i = 1; i <= 100; i++) r.add(i);
+const s = r.summary();
+ok(s.p50 === 51 && s.p95 === 95 && s.max === 100, `rolling stats p50/p95/max (${s.p50}/${s.p95}/${s.max})`);
+
+// ---------------------------------------------------------------- unit: coasting life cycle
+{
+  const f = new Fusion();
+  const det = (x) => [{ cls: 'person', x, y: 2, h: 1.7, w: 0.5 }];
+  for (let k = 0; k < 4; k++) f.ingest('camA', det(1 + k * 0.05), 1000 + k * 100);
+  let snap = f.snapshot(1400);
+  ok(snap.length === 1 && !snap[0].coast && snap[0].seenBy[0] === 'camA', 'confirmed track is live while seen');
+  snap = f.snapshot(1300 + 3000);
+  ok(snap.length === 1 && snap[0].coast && snap[0].lastBy === 'camA' && snap[0].seenBy.length === 0,
+    `unseen confirmed track is kept as coasting "last seen" (stale ${snap[0] && snap[0].stale} ms)`);
+  ok(snap[0] && snap[0].unc > 0.5, `coasting uncertainty grows (${snap[0] && snap[0].unc} m)`);
+  // the person re-appears in another camera 1.3 m away -> same id, not a new track
+  const id0 = snap[0].id;
+  for (let k = 0; k < 3; k++) f.ingest('camB', [{ cls: 'person', x: 2.5, y: 2.3, h: 1.7, w: 0.5 }], 4400 + k * 100);
+  snap = f.snapshot(4700);
+  ok(snap.length === 1 && snap[0].id === id0 && !snap[0].coast, `re-appearing person keeps id T${id0} (got ${snap.map(t => 'T' + t.id).join(',')})`);
+  ok(f.snapshot(4600 + 9000).length === 0, 'coasting track is dropped after 8 s');
+  const g = new Fusion();
+  g.ingest('camA', det(1), 1000);
+  ok(g.snapshot(1000).length === 0 && g.snapshot(3000).length === 0 && g.tracks.size === 0, 'a single false detection never shows and is dropped fast');
+}
+
+// ---------------------------------------------------------------- WebSocket library: binary messages of every size class
+async function wsStress() {
+  const WS = require('../lib/ws');
+  const srv = http.createServer();
+  let got = 0, bad = 0, serverClosed = 0;
+  WS.attach(srv, '/ws', (ws) => {
+    ws.on('message', (d, bin) => { if (!bin) return; got++; if (d.readUInt32LE(0) !== d.length || d[d.length - 1] !== (d.length & 255)) bad++; ws.send(JSON.stringify({ n: d.length })); });
+    ws.on('close', () => serverClosed++);
+  });
+  await new Promise(r => srv.listen(0, '127.0.0.1', r));
+  const ws = new WebSocket(`ws://127.0.0.1:${srv.address().port}/ws`);
+  await new Promise(r => { ws.onopen = r; });
+  let replies = 0; ws.onmessage = () => replies++;
+  const sizes = [8, 125, 126, 127, 65535, 65536, 70000, 137419, 300000];
+  for (let i = 0; i < 300; i++) { const n = sizes[i % sizes.length] + (i % 5); const b = Buffer.alloc(n, i & 255); b.writeUInt32LE(n, 0); b[n - 1] = n & 255; ws.send(b); }
+  for (let i = 0; i < 100 && replies < 300; i++) await sleep(30);
+  ok(got === 300 && bad === 0 && replies === 300 && serverClosed === 0, `300 binary messages (8 B – 300 KB) arrive intact (${got} got, ${bad} corrupt)`);
+  let code = null; ws.onclose = (e) => { code = e.code; }; ws.close(1000);
+  for (let i = 0; i < 50 && code === null; i++) await sleep(10);
+  ok(code === 1000, `close handshake echoes the code (${code})`);
+  srv.close();
+}
+
+// ---------------------------------------------------------------- integration: real hub + fake worker
+async function integration() {
+  if (typeof WebSocket === 'undefined') { console.log('SKIP hub integration (needs Node 22+ WebSocket)'); return; }
+  await wsStress();
+  const GPU_PORT = 18765 + Math.floor(Math.random() * 500), HTTP_PORT = GPU_PORT + 1000, HTTPS_PORT = GPU_PORT + 2000;
+  let detectCalls = 0;
+  const fake = http.createServer((req, res) => {
+    if (req.url === '/health') { res.end(JSON.stringify({ ready: true, device: 'fake', ms_ema: 1 })); return; }
+    const parts = []; req.on('data', d => parts.push(d));
+    req.on('end', () => {
+      detectCalls++;
+      const body = Buffer.concat(parts);
+      res.end(JSON.stringify({ ready: true, device: 'fake', w: 640, h: 360, ms: 2, batch: 1, seg: true, timing: { queue: 0.1, decode: 0.5, infer: 2, post: 0.3 },
+        dets: [{ cls: 'person', score: 0.9, bbox: [100, 50, 80, 250], kp: null, outline: null, foot: [140, 300], echo: body.length }] }));
+    });
+  });
+  await new Promise(r => fake.listen(GPU_PORT, '127.0.0.1', r));
+  const hub = spawn(process.execPath, [path.join(__dirname, '..', 'server.js')], {
+    env: { ...process.env, HTTP_PORT: String(HTTP_PORT), HTTPS_PORT: String(HTTPS_PORT), EYE_GPU_PORT: String(GPU_PORT), EYE_NGROK: '0' }, stdio: 'ignore' });
+  try {
+    let up = false;
+    for (let i = 0; i < 50 && !up; i++) { await sleep(100); up = await fetch(`http://127.0.0.1:${HTTP_PORT}/api/info`).then(r => r.ok).catch(() => false); }
+    ok(up, 'hub starts');
+    await sleep(400); // let the hub see the fake worker's health
+    const open = (id, role) => new Promise((res, rej) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${HTTP_PORT}/ws`); ws.binaryType = 'arraybuffer';
+      ws.msgs = []; ws.onmessage = (e) => { if (typeof e.data === 'string') ws.msgs.push(JSON.parse(e.data)); };
+      ws.onopen = () => { ws.send(JSON.stringify({ type: 'hello', role, id, name: id })); res(ws); }; ws.onerror = rej;
+    });
+    const cam = await open('camT', 'camera'), viewer = await open('viewT', 'viewer');
+    await sleep(150);
+
+    // binary frame -> det-result
+    const jpeg = Buffer.alloc(5000, 7);
+    const head = Buffer.from(JSON.stringify({ seq: 42, ts: Date.now(), conf: 0.4, outline: true }));
+    const buf = Buffer.alloc(4 + head.length + jpeg.length); buf.writeUInt32LE(head.length, 0); head.copy(buf, 4); jpeg.copy(buf, 4 + head.length);
+    cam.send(buf);
+    let res = null;
+    for (let i = 0; i < 40 && !res; i++) { await sleep(25); res = cam.msgs.find(m => m.type === 'det-result'); }
+    ok(res && res.seq === 42 && res.dets.length === 1 && res.dets[0].echo === 5000, `binary frame reaches the worker intact and the result comes back (seq ${res && res.seq})`);
+    ok(res && res.hub && isFinite(res.hub.total) && res.timing && res.timing.infer === 2, 'result carries hub and worker timings');
+    // malformed frame is ignored, hub keeps running
+    cam.send(Buffer.from([255, 255, 255, 255, 1, 2, 3, 4]));
+
+    // pose + dets -> world track for the viewer, sent quickly
+    cam.send(JSON.stringify({ type: 'pose', pose: { C: [0, 0, 1.5], yaw: 1.57, pitch: -0.1, fov: 68, hfov: 1.2, err: 0, foot: [] } }));
+    await sleep(50);
+    viewer.msgs.length = 0;
+    const ol = [[0.2, 0], [0.8, 0], [0.5, 1], [0.3, 0.5], [0.7, 0.5], [0.5, 0.2], [0.4, 0.9]];
+    for (let k = 0; k < 3; k++) {
+      cam.send(JSON.stringify({ type: 'dets', t: Date.now(), lat: { rtt: 30, encode: 4 }, items: [{ cls: 'person', score: 0.9, x: 1, y: 3 + k * 0.02, h: 1.7, w: 0.5, dist: 3, ol }] }));
+      await sleep(40);
+    }
+    const tSent = Date.now();
+    let w = null;
+    for (let i = 0; i < 40 && !w; i++) { await sleep(10); w = viewer.msgs.filter(m => m.type === 'world' && m.tracks.length).pop(); }
+    ok(w && w.tracks[0].seenBy.includes('camT') && isFinite(w.tracks[0].tm), 'viewer receives the fused track with its capture time');
+    ok(w && Date.now() - tSent < 150, `world update arrives soon after detections (${w ? Date.now() - tSent : '—'} ms)`);
+    await sleep(300);
+    const worlds = viewer.msgs.filter(m => m.type === 'world' && m.tracks.length);
+    const withShape = worlds.filter(m => m.tracks[0].shape).length, withSv = worlds.filter(m => m.tracks[0].sv != null).length;
+    ok(withShape >= 1 && withShape < worlds.length && withSv === worlds.length, `unchanged outline is not resent every update (${withShape} of ${worlds.length} carry it)`);
+    ok(worlds.some(m => !m.cams), 'camera list is not sent with every update');
+
+    const st = await fetch(`http://127.0.0.1:${HTTP_PORT}/api/stats`).then(r => r.json());
+    ok(st.stats.infer && st.stats.cam_rtt && st.stats.capture_to_hub, `latency stats collected (${Object.keys(st.stats).join(', ')})`);
+    // a carried AR device reports its own position: its wearer is on the map with no camera seeing them
+    const ar = await open('arT', 'camera');
+    for (let k = 0; k < 4; k++) { ar.send(JSON.stringify({ type: 'pose', ar: true, worn: true, anchor: false, t: Date.now(), loc: [k * 0.1, 0, 1.4], pose: { C: [6 + k * 0.1, 6, 1.4], yaw: 0, pitch: 0, fov: 68 } })); await sleep(60); }
+    const wSelf = viewer.msgs.filter(m => m.type === 'world').pop();
+    const me = wSelf && wSelf.tracks.find(t => t.self === 'arT');
+    ok(me && Math.abs(me.x - 6.3) < 0.2 && me.seenBy.length === 0, 'a carried device puts its wearer on the shared map (seen by no camera)');
+
+    // access control: requests that come through a tunnel or from another machine need the join token
+    const info = await fetch(`http://127.0.0.1:${HTTP_PORT}/api/info`).then(r => r.json());
+    const far = { headers: { 'x-forwarded-for': '203.0.113.9' } };
+    const noTok = await fetch(`http://127.0.0.1:${HTTP_PORT}/api/stats`, far).then(r => r.status);
+    const withTok = await fetch(`http://127.0.0.1:${HTTP_PORT}/api/stats?k=${info.token}`, far).then(r => r.status);
+    const badTok = await fetch(`http://127.0.0.1:${HTTP_PORT}/api/stats?k=wrongtoken123`, far).then(r => r.status);
+    const farInfo = await fetch(`http://127.0.0.1:${HTTP_PORT}/api/info`, far).then(r => r.json());
+    ok(info.token && noTok === 403 && badTok === 403 && withTok === 200 && !farInfo.token, `join token is required from outside (${noTok}/${badTok}/${withTok}) and never handed out`);
+    const health = await fetch(`http://127.0.0.1:${HTTP_PORT}/health`).then(r => r.json());
+    ok(health.ok && health.cameras === 2 && health.tracks >= 1, `health page reports the hub state (${health.cameras} cameras, ${health.tracks} tracks)`);
+    // junk and oversized input does not break the hub
+    cam.send(JSON.stringify({ type: 'dets', t: 'x', items: [{ x: 'a' }, null, { cls: 'person', x: 1e9, y: 0 }, { cls: 'person', x: 1, y: 3, kp: new Array(500).fill([0, 0, 0]) }] }));
+    cam.send('{not json'); await sleep(80);
+    ok(await fetch(`http://127.0.0.1:${HTTP_PORT}/health`).then(r => r.ok), 'junk input is ignored');
+    ar.close();
+    cam.close(); viewer.close();
+  } finally {
+    hub.kill(); fake.close();
+  }
+}
+
+integration().then(() => {
+  console.log(fails ? `\n${fails} FAILED` : '\nall hub tests passed');
+  process.exit(fails ? 1 : 0);
+}).catch((e) => { console.error(e); process.exit(1); });

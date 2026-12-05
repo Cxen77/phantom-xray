@@ -8,10 +8,14 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const { execFileSync, spawn } = require('child_process');
-const VERSION = '0.5';
+const VERSION = require('./package.json').version;
 const WS = require('./lib/ws');
 const { Fusion } = require('./lib/fusion');
 const { AutoCalSolver } = require('./lib/autocal');
+const { Aligner } = require('./lib/align');
+const crypto = require('crypto');
+const { Stats } = require('./lib/stats');
+const { Recorder } = require('./lib/recorder');
 
 const HTTP_PORT = +process.env.HTTP_PORT || 8080;
 const HTTPS_PORT = +process.env.HTTPS_PORT || 8443;
@@ -21,6 +25,24 @@ const PUB = path.join(ROOT, 'public');
 const DATA = path.join(ROOT, 'data');
 const CERTS = path.join(ROOT, 'certs');
 fs.mkdirSync(DATA, { recursive: true });
+
+// ---------------------------------------------------------------- access control
+// Everything except this computer itself needs the join token (it is inside the QR link). EYE_OPEN=1 turns it off.
+const TOKEN_FILE = path.join(DATA, 'token.txt');
+let TOKEN = process.env.EYE_TOKEN || '';
+if (!TOKEN) { try { TOKEN = fs.readFileSync(TOKEN_FILE, 'utf8').trim(); } catch (e) {} }
+if (!/^[\w-]{8,64}$/.test(TOKEN)) { TOKEN = crypto.randomBytes(9).toString('base64url'); try { fs.writeFileSync(TOKEN_FILE, TOKEN); } catch (e) {} }
+const OPEN = process.env.EYE_OPEN === '1';
+function isLocal(req) {   // a tunnel (ngrok) also connects from this computer, but it adds a forwarding header
+  const a = req.socket.remoteAddress || '';
+  return (a === '127.0.0.1' || a === '::1' || a === '::ffff:127.0.0.1') && !req.headers['x-forwarded-for'];
+}
+function tokenOf(req) { const m = /[?&]k=([\w-]{8,64})/.exec(req.url || ''); return m ? m[1] : ''; }
+function allowed(req) {
+  if (OPEN || isLocal(req)) return true;
+  const k = Buffer.from(tokenOf(req)), t = Buffer.from(TOKEN);
+  return k.length === t.length && crypto.timingSafeEqual(k, t);
+}
 
 // ---------------------------------------------------------------- network
 function lanIPs() {
@@ -57,7 +79,7 @@ function ensureCert() {
 
 // ---------------------------------------------------------------- static files
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
-  '.json': 'application/json', '.png': 'image/png', '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.md': 'text/plain; charset=utf-8' };
+  '.json': 'application/json', '.woff2': 'font/woff2', '.png': 'image/png', '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.md': 'text/plain; charset=utf-8' };
 const ROUTES = { '/': '/index.html', '/c': '/camera.html', '/join': '/camera.html', '/sim': '/sim.html', '/dashboard': '/index.html', '/markers': '/markers.html' };
 
 function handler(req, res) {
@@ -75,12 +97,26 @@ function handler(req, res) {
       tunnel: !/^(localhost|127\.|10\.|192\.168\.|172\.)/.test(host) && !ips.some(x => x.ip === host),
       public: ngrok.url, ngrok: ngrok.status, ngrokMsg: ngrok.msg, sim: simEnabled,
       gpu: { status: gpu.status, ready: gpu.ready, device: gpu.device, ms: gpu.ms },
-      layout, version: VERSION,
+      layout, version: VERSION, recording: recorder.status(),
+      token: allowed(req) && !OPEN ? TOKEN : undefined, authed: allowed(req),
     };
     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
     return res.end(JSON.stringify(body));
   }
+  if (url === '/health') {
+    const cl = [...clients.values()];
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+    return res.end(JSON.stringify({ ok: true, version: VERSION, uptime: Math.round(process.uptime()), cameras: cl.filter(c => c.role === 'camera').length,
+      viewers: cl.filter(c => c.role === 'viewer').length, tracks: fusion.tracks.size, detector: gpu.status, restarts: gpu.restarts, recording: recorder.on }));
+  }
+  if (url === '/api/stats') {
+    if (!allowed(req)) { res.writeHead(403); return res.end('join token needed'); }
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+    return res.end(JSON.stringify({ since: stats.since, stats: stats.summary(), gpu: { ...gpu, proc: undefined }, recording: recorder.status(),
+      cams: camList().map(c => ({ id: c.id, name: c.name, fps: c.fps, calibrated: c.calibrated, track: c.track })) }));
+  }
   if (url === '/api/detect' && req.method === 'POST') {
+    if (!allowed(req)) { res.writeHead(403); return res.end('join token needed'); }
     const chunks = [];
     let total = 0;
     let aborted = false;
@@ -95,23 +131,10 @@ function handler(req, res) {
         res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
         return res.end(JSON.stringify({ ready: false, offline: true, dets: [] }));
       }
-      const buf = Buffer.concat(chunks);
-      const pr = http.request({
-        hostname: '127.0.0.1', port: GPU_PORT, path: '/detect' + rawQuery, method: 'POST',
-        headers: { 'Content-Type': 'application/octet-stream', 'Content-Length': buf.length },
-        timeout: 8000,
-      }, (pRes) => {
-        res.writeHead(pRes.statusCode || 200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-        pRes.pipe(res);
+      workerDetect(rawQuery, Buffer.concat(chunks)).then((j) => {
+        res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify(j));
       });
-      pr.on('error', () => {
-        if (!res.headersSent) {
-          res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-          res.end(JSON.stringify({ ready: false, dets: [] }));
-        }
-      });
-      pr.on('timeout', () => { pr.destroy(); });
-      pr.end(buf);
     });
     return;
   }
@@ -123,6 +146,59 @@ function handler(req, res) {
     res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-store, max-age=0',
       'Permissions-Policy': 'camera=(self), accelerometer=(self), gyroscope=(self)' });
     res.end(buf);
+  });
+}
+
+// ---------------------------------------------------------------- detection worker link
+// One pool of kept-alive connections to the Python worker (no new TCP connection per frame).
+const workerAgent = new http.Agent({ keepAlive: true, maxSockets: 32, keepAliveMsecs: 5000 });
+function workerDetect(query, buf) {
+  // Always settles: a reply, an error, or the deadline. A per-request socket timeout is NOT used: with a
+  // kept-alive pool it can fire later on a socket that a newer request is already using.
+  return new Promise((resolve) => {
+    let done = false, pr = null;
+    const finish = (j) => { if (done) return; done = true; clearTimeout(timer); resolve(j); };
+    const fail = (why) => finish({ ready: false, dets: [], error: why });
+    const timer = setTimeout(() => { fail('detector timeout'); if (pr) pr.destroy(); }, 8000);
+    pr = http.request({
+      hostname: '127.0.0.1', port: GPU_PORT, path: '/detect' + query, method: 'POST', agent: workerAgent,
+      headers: { 'Content-Type': 'application/octet-stream', 'Content-Length': buf.length },
+    }, (pRes) => {
+      const parts = [];
+      pRes.on('data', (d) => parts.push(d));
+      pRes.on('end', () => { try { finish(JSON.parse(Buffer.concat(parts).toString('utf8'))); } catch (e) { fail('bad worker reply'); } });
+      pRes.on('error', () => fail('worker connection lost'));
+      pRes.on('close', () => fail('worker connection closed'));
+    });
+    pr.on('error', () => fail('worker unreachable'));
+    pr.end(buf);
+  });
+}
+
+/**
+ * Binary camera frame over the camera's WebSocket:  [uint32 LE header length][header JSON][JPEG bytes]
+ * header: { seq, ts (send time, hub clock ms), conf, objects, outline }
+ * reply : { type: 'det-result', seq, ...worker result, hub: { up, total }, ts (reply time, hub clock) }
+ */
+function onFrame(c, buf) {
+  const tArr = Date.now();
+  if (!c.id || c.role !== 'camera' || buf.length < 8) return;
+  const hl = buf.readUInt32LE(0);
+  if (hl > 4096 || 4 + hl > buf.length) return;
+  let h; try { h = JSON.parse(buf.subarray(4, 4 + hl).toString('utf8')); } catch (e) { return; }
+  const jpeg = buf.subarray(4 + hl);
+  const seq = +h.seq || 0;
+  const up = isFinite(h.ts) ? tArr - h.ts : NaN;
+  if (recorder.on) recorder.frame(c.id, seq, jpeg, h);
+  if (gpu.status === 'off' || gpu.status === 'missing') { send(c, { type: 'det-result', seq, offline: true, ready: false, dets: [] }); return; }
+  const q = `?cam=${encodeURIComponent(c.id)}&conf=${+h.conf || 0.35}&objects=${h.objects ? 1 : 0}&outline=${h.outline === false ? 0 : 1}`;
+  workerDetect(q, jpeg).then((j) => {
+    const tDone = Date.now();
+    if (j.dropped) { stats.add('dropped', 1); }
+    else if (j.ready && j.timing) {
+      stats.add('upload', up); stats.addAll('', j.timing); stats.add('hub_total', tDone - tArr); stats.add('batch', j.batch || 1);
+    }
+    send(c, { type: 'det-result', seq, ...j, hub: { up, total: tDone - tArr }, ts: tDone });
   });
 }
 
@@ -143,8 +219,13 @@ function sendLayouts() {
 function broadcastViewers(obj) { for (const c of clients.values()) if (c.role === 'viewer' && !c.sim) send(c, obj); }
 
 const fusion = new Fusion();
+const stats = new Stats(400);
+const recorder = new Recorder(path.join(DATA, 'sessions'));
+if (process.env.EYE_RECORD === '1') console.log('  recording session -> ' + recorder.start({ layout }));
 const autocal = { active: false, origin: null, personH: 1.7, solver: new AutoCalSolver(), last: null };
 const bgAutocal = new AutoCalSolver();
+const aligner = new Aligner();
+let autocalGoodSince = 0;
 let arOriginId = null;
 function autocalSolve() {
   const ids = [...clients.values()].filter(c => c.role === 'camera').map(c => c.id);
@@ -157,6 +238,30 @@ setInterval(() => {
   if (autocal.active) {
     const r = autocalSolve();
     broadcast({ type: 'autocal-status', active: true, origin: r.origin, status: r.status, solved: Object.keys(r.results) });
+    // apply by itself once every connected camera is solved well and has stayed that way for 3 s
+    const camIds = [...clients.values()].filter(c => c.role === 'camera').map(c => c.id);
+    const good = camIds.length >= 2 && camIds.every(id => r.results[id] && r.results[id].err < 0.25);
+    if (!good) autocalGoodSince = 0;
+    else if (!autocalGoodSince) autocalGoodSince = Date.now();
+    else if (Date.now() - autocalGoodSince > 3000) { autocalGoodSince = 0; autocalApply('automatically'); }
+  }
+  // continuous alignment: first fix of AR devices from mutual sightings, drift correction, clock offsets
+  {
+    const now = Date.now(), wear = new Map();
+    for (const t of fusion.tracks.values()) if (t.self) wear.set(t.id, t.self);
+    aligner.setWearers(wear);
+    for (const a of aligner.solve(now)) {
+      const cam = clients.get(a.cam); if (!cam || cam.sim) continue;
+      if (a.kind === 'init') {
+        if (cam.pose || now - (cam.initSent || 0) < 4000) continue;
+        cam.initSent = now;
+        send(cam, { type: 'autocal-result', theta: a.theta, tx: a.tx, ty: a.ty, err: a.err, n: a.n, origin: '__world__', auto: true, via: 'sighting' });
+        console.log(`  aligned ${cam.name} from mutual sightings (track T${a.track}, ±${(a.err * 100).toFixed(0)} cm)`);
+      } else {
+        send(cam, { type: 'align-correct', dtheta: a.dtheta, dx: a.dx, dy: a.dy, err: a.err });
+        stats.add('align_fix_cm', a.move * 100);
+      }
+    }
   }
   const liveCams = [...clients.values()].filter(c => c.role === 'camera' && !c.sim);
   const unalignedAr = liveCams.filter(c => c.ar && !c.pose && !c.wasAligned && bgAutocal.cams.has(c.id)).map(c => c.id);
@@ -174,6 +279,28 @@ setInterval(() => {
     }
   }
 }, 1000);
+function autocalApply(how) {
+  const r = autocalSolve();
+  for (const [id, res] of Object.entries(r.results)) { const cam = clients.get(id); if (cam) send(cam, { type: 'autocal-result', ...res, origin: r.origin }); }
+  console.log(`  auto-calibration applied ${how} to ${Object.keys(r.results).length} camera(s)`);
+  autocal.active = false; broadcast({ type: 'autocal', action: 'stop' });
+  broadcast({ type: 'autocal-status', active: false, applied: true, origin: r.origin, status: r.status, solved: Object.keys(r.results) });
+}
+/** Keep what a camera sends within sane bounds before it is stored or re-broadcast. */
+const num = (v, lo, hi, d) => (typeof v === 'number' && isFinite(v)) ? Math.max(lo, Math.min(hi, v)) : d;
+function cleanItems(items) {
+  if (!Array.isArray(items)) return [];
+  const out = [];
+  for (const d of items.slice(0, 24)) {
+    if (!d || typeof d !== 'object' || !isFinite(d.x) || !isFinite(d.y) || Math.abs(d.x) > 500 || Math.abs(d.y) > 500) continue;
+    out.push({ cls: String(d.cls || 'person').slice(0, 24), score: num(d.score, 0, 1, 0.5), x: d.x, y: d.y, h: num(d.h, 0, 6, undefined), w: num(d.w, 0, 8, undefined),
+      dist: num(d.dist, 0, 200, undefined), ux: num(d.ux, -1, 1, undefined), uy: num(d.uy, -1, 1, undefined), sigR: num(d.sigR, 0, 5, undefined), sigT: num(d.sigT, 0, 5, undefined),
+      tid: Number.isInteger(d.tid) ? d.tid : undefined,
+      app: Array.isArray(d.app) && d.app.length <= 48 && d.app.every(v => typeof v === 'number' && isFinite(v)) ? d.app : undefined,
+      kp: Array.isArray(d.kp) && d.kp.length <= 17 ? d.kp : null, ol: Array.isArray(d.ol) && d.ol.length <= 96 ? d.ol : null });
+  }
+  return out;
+}
 // Simulation is OFF by default: only real cameras join. Turn it on from the dashboard (or start with EYE_SIM=1).
 let simEnabled = process.env.EYE_SIM === '1';
 function kickSim() {
@@ -194,13 +321,24 @@ function camList() {
 
 function onConnection(ws, req) {
   const c = { ws, id: null, role: 'viewer', name: '', pose: null, fps: 0, lastDets: 0, ip: req.socket.remoteAddress };
-  ws.on('message', (raw) => {
+  if (!allowed(req)) {   // tell the page why, then hang up
+    try { ws.send(JSON.stringify({ type: 'denied', why: 'join token missing or wrong — scan the QR code on the dashboard again' })); } catch (e) {}
+    setTimeout(() => { try { ws.close('no join token'); } catch (e) {} }, 100);
+    return;
+  }
+  let winT = Date.now(), nMsg = 0, nFrame = 0;
+  ws.on('message', (raw, isBinary) => {
+    const tNow = Date.now();
+    if (tNow - winT >= 1000) { winT = tNow; nMsg = 0; nFrame = 0; }
+    if (isBinary) { if (++nFrame > 60 || raw.length > 3 * 1024 * 1024) { stats.add('rate_limited', 1); return; } return onFrame(c, raw); }
+    if (++nMsg > 300 || raw.length > 512 * 1024) { stats.add('rate_limited', 1); return; }
     let m; try { m = JSON.parse(raw); } catch (e) { return; }
+    if (recorder.on && c.role === 'camera' && (m.type === 'hello' || m.type === 'pose' || m.type === 'dets')) recorder.msg(c.id, m);
     switch (m.type) {
       case 'hello': {
         let id = String(m.id || '').replace(/[^\w-]/g, '').slice(0, 40) || ('anon-' + anon++);
         const old = clients.get(id);
-        if (old && old !== c) { try { old.ws.close(); } catch (e) {} }
+        if (old && old !== c) { try { old.ws.close('same id reconnected'); } catch (e) {} }
         if (m.sim && !simEnabled) { send(c, { type: 'sim-off' }); setTimeout(() => { try { ws.close(); } catch (e) {} }, 50); return; }
         c.id = id; c.role = m.role === 'camera' ? 'camera' : 'viewer'; c.name = String(m.name || id).slice(0, 32); c.sim = !!m.sim;
         clients.set(id, c);
@@ -213,7 +351,17 @@ function onConnection(ws, req) {
       case 'pose': {
         c.pose = m.pose || null; c.fps = m.fps || 0; c.gyro = !!m.gyro; c.ar = !!m.ar; c.res = m.res;
         c.track = String(m.track || '').slice(0, 60); if (m.name) c.name = String(m.name).slice(0, 32);
+        if (Array.isArray(m.e2e)) m.e2e.slice(0, 50).forEach(v => stats.add('e2e_display', +v));
         if (c.pose) c.wasAligned = true;
+        c.anchor = !!m.anchor; c.worn = !!c.ar && m.worn !== false;
+        if (!c.sim && c.role === 'camera') {
+          const now = Date.now(), tp = isFinite(m.t) ? Math.min(now + 500, Math.max(now - 3000, m.t)) : now;
+          const C = c.pose && Array.isArray(c.pose.C) && isFinite(c.pose.C[0]) && isFinite(c.pose.C[1]) ? c.pose.C : null;
+          const loc = Array.isArray(m.loc) && isFinite(m.loc[0]) && isFinite(m.loc[1]) ? m.loc : null;
+          aligner.setCam(c.id, { anchor: c.anchor, aligned: !!C }, now);
+          aligner.self(c.id, tp, c.worn ? C : null, c.worn ? loc : null);
+          if (C && c.worn) { fusion.ingestSelf(c.id, C[0], C[1], tp); scheduleWorld(); }   // the wearer is on the map even if nobody sees them
+        }
         if (c.ar && !c.pose && !c.wasAligned && !c.sim && !layout.markers.length && !layout.points.length && !c.arOriginSent) {
           const anyCal = [...clients.values()].some(x => x.role === 'camera' && !x.sim && (x.pose || x.wasAligned));
           const originAlive = arOriginId && clients.has(arOriginId);
@@ -229,12 +377,20 @@ function onConnection(ws, req) {
         if (!c.id) return;
         c.lastDets = Date.now(); c.ndets = (m.items || []).length; c.fps = m.fps || c.fps;
         c.preview = Array.isArray(m.preview) ? m.preview.slice(0, 8) : [];
+        if (m.lat && typeof m.lat === 'object') stats.addAll('cam_', m.lat);
         if (c.pose) {
           const now = Date.now();
           const capT = isFinite(m.t) ? Math.min(now + 2000, Math.max(now - 5000, m.t)) : now;
-          fusion.ingest(c.id, m.items, capT);
-          if (!c.sim && (m.items || []).length === 1) {
-            const it = m.items[0];
+          stats.add('capture_to_hub', now - capT);
+          const items = cleanItems(m.items);
+          const capS = capT + (c.sim ? 0 : aligner.skew(c.id));     // this camera's clock offset, learnt from motion
+          for (const a of fusion.ingest(c.id, items, capS)) {
+            const it = items[a.i];
+            if (!c.sim && it && it.cls === 'person' && (it.dist || 0) < 15) aligner.observe(c.id, a.id, it.x, it.y, capS);
+          }
+          scheduleWorld();
+          if (!c.sim && items.length === 1) {
+            const it = items[0];
             if (it.cls === 'person' && isFinite(it.x) && isFinite(it.y) && (it.dist || 0) < 12 && (it.sigR || 0) < 1.2) {
               bgAutocal.add('__world__', 1, [{ t: capT, x: it.x, y: it.y }], false, true);
             }
@@ -275,15 +431,9 @@ function onConnection(ws, req) {
         autocal.active = false; broadcast({ type: 'autocal', action: 'stop' });
         broadcast({ type: 'autocal-status', active: false, status: {}, solved: [] });
         break;
-      case 'autocal-apply': {
-        if (c.role !== 'viewer') break;
-        const r = autocalSolve();
-        for (const [id, res] of Object.entries(r.results)) { const cam = clients.get(id); if (cam) send(cam, { type: 'autocal-result', ...res, origin: r.origin }); }
-        console.log(`  auto-calibration applied to ${Object.keys(r.results).length} camera(s)`);
-        autocal.active = false; broadcast({ type: 'autocal', action: 'stop' });
-        broadcast({ type: 'autocal-status', active: false, applied: true, origin: r.origin, status: r.status, solved: Object.keys(r.results) });
+      case 'autocal-apply':
+        if (c.role === 'viewer') autocalApply('by the operator');
         break;
-      }
       case 'sim':
         if (c.role !== 'viewer' || c.sim) break;
         simEnabled = !!m.enabled;
@@ -291,6 +441,15 @@ function onConnection(ws, req) {
         if (!simEnabled) { kickSim(); simLayout = EMPTY_LAYOUT(); for (const id of [...fusion.tracks.keys()]) fusion.tracks.delete(id); }
         broadcast({ type: 'config', sim: simEnabled });
         sendLayouts();
+        break;
+      case 'record':
+        if (c.role !== 'viewer' || c.sim) break;
+        if (m.on) recorder.start({ frames: m.frames !== false, layout }); else recorder.stop();
+        console.log(`  recording ${recorder.on ? 'ON -> ' + recorder.dir : 'OFF'}`);
+        broadcastViewers({ type: 'recording', ...recorder.status() });
+        break;
+      case 'stats-reset':
+        if (c.role === 'viewer') stats.reset();
         break;
       case 'reset-layout':
         if (c.role !== 'viewer' || c.sim) break;
@@ -300,24 +459,50 @@ function onConnection(ws, req) {
     }
   });
   ws.on('close', () => {
+    if (recorder.on && c.role === 'camera' && c.id) recorder.msg(c.id, { type: 'bye' });
     if (c.id && clients.get(c.id) === c) {
       clients.delete(c.id);
       fusion.removeCamera(c.id);
-      bgAutocal.cams.delete(c.id);
+      bgAutocal.cams.delete(c.id); aligner.forget(c.id);
       if (arOriginId === c.id) arOriginId = null;
       if (![...clients.values()].some(x => x.role === 'camera' && !x.sim && (x.pose || x.wasAligned))) bgAutocal.reset();
-      console.log(`- ${c.role} ${c.name} (${c.id})`);
+      console.log(`- ${c.role} ${c.name} (${c.id}) · ${ws.closeReason || 'closed'}`);
       broadcast({ type: 'peers', cams: camList() });
       broadcast({ type: 'signal-gone', id: c.id });
     }
   });
 }
 
-// world broadcast @ 15 Hz
-setInterval(() => {
+// ---------------------------------------------------------------- world broadcast
+// Sent as soon as new detections arrive (at most 30 per second), and at least every 100 ms.
+// The camera list (heavier) goes out at most 5 times per second. A track's outline/skeleton is only
+// included when it changed, plus a full resend once a second for viewers that just joined.
+const WORLD_MIN_MS = 33, WORLD_MAX_MS = 100, CAMS_EVERY_MS = 200, SHAPES_FULL_MS = 1000;
+let lastWorld = 0, lastCams = 0, lastShapesFull = 0, worldTimer = null;
+const sentShape = new Map(); // track id -> shape version last sent
+function sendWorld() {
+  worldTimer = null;
   if (!clients.size) return;
-  broadcast({ type: 'world', t: Date.now(), tracks: fusion.snapshot(), cams: camList() });
-}, 66);
+  const now = Date.now();
+  lastWorld = now;
+  const full = now - lastShapesFull >= SHAPES_FULL_MS;
+  if (full) lastShapesFull = now;
+  const tracks = fusion.snapshot(now).map(t => {
+    if (!t.shape) return t;
+    if (!full && sentShape.get(t.id) === t.shape.v) return { ...t, shape: undefined, sv: t.shape.v };
+    sentShape.set(t.id, t.shape.v);
+    return { ...t, sv: t.shape.v };
+  });
+  if (sentShape.size > 500) for (const id of [...sentShape.keys()]) if (!fusion.tracks.has(id)) sentShape.delete(id);
+  const msg = { type: 'world', t: now, tracks };
+  if (now - lastCams >= CAMS_EVERY_MS) { msg.cams = camList(); lastCams = now; }
+  broadcast(msg);
+}
+function scheduleWorld() {
+  if (worldTimer) return;
+  worldTimer = setTimeout(sendWorld, Math.max(0, WORLD_MIN_MS - (Date.now() - lastWorld)));
+}
+setInterval(() => { if (Date.now() - lastWorld >= WORLD_MAX_MS) scheduleWorld(); }, 20);
 
 // ---------------------------------------------------------------- ngrok (public https link for testing)
 // Starts `ngrok http 8080` automatically if ngrok is installed (disable with EYE_NGROK=0), or picks up an
@@ -366,7 +551,7 @@ setInterval(() => { if (ngrok.status === 'running' || ngrok.status === 'starting
 const stopNgrok = () => { if (ngrok.proc) try { ngrok.proc.kill(); } catch (e) {} };
 
 // ---------------------------------------------------------------- local GPU YOLO worker
-const gpu = { status: 'starting', ready: false, device: '', ms: 0, proc: null, printed: false };
+const gpu = { status: 'starting', ready: false, device: '', ms: 0, proc: null, printed: false, restarts: 0, stopping: false, crashes: [] };
 function findPython() {
   const venvWin = path.join(ROOT, '.venv', 'Scripts', 'python.exe');
   const venvNix = path.join(ROOT, '.venv', 'bin', 'python');
@@ -401,10 +586,19 @@ async function startGpu() {
   } catch (e) { gpu.status = 'error'; return; }
   gpu.proc.stdout.on('data', d => d.toString().trim().split('\n').forEach(l => l && console.log('  [gpu]', l)));
   gpu.proc.stderr.on('data', d => { const s = d.toString().trim(); if (s && /error|traceback|exception/i.test(s)) console.log('  [gpu!]', s.slice(0, 220)); });
-  gpu.proc.on('exit', () => { gpu.proc = null; gpu.ready = false; if (gpu.status !== 'off') gpu.status = 'stopped'; });
+  gpu.proc.on('exit', (code) => {
+    gpu.proc = null; gpu.ready = false; gpu.printed = false;
+    if (gpu.status === 'off' || gpu.stopping) return;
+    gpu.status = 'stopped';
+    const now = Date.now();
+    gpu.crashes = gpu.crashes.filter(t => now - t < 120000); gpu.crashes.push(now);
+    if (gpu.crashes.length > 4) { gpu.status = 'error'; console.log('  [gpu!] detection worker keeps stopping — not restarting again. Run .venv/bin/python gpu_worker.py to see why.'); return; }
+    console.log(`  [gpu!] detection worker stopped (code ${code}) — restarting in 2 s`);
+    gpu.restarts++; setTimeout(startGpu, 2000);
+  });
 }
 setInterval(() => { if (gpu.status !== 'off' && gpu.status !== 'missing') pollGpu(); }, 2500);
-const stopGpu = () => { if (gpu.proc) try { gpu.proc.kill(); } catch (e) {} };
+const stopGpu = () => { gpu.stopping = true; if (gpu.proc) try { gpu.proc.kill(); } catch (e) {} };
 process.on('exit', () => { stopNgrok(); stopGpu(); });
 ['SIGINT', 'SIGTERM', 'SIGHUP'].forEach(sig => process.on(sig, () => { stopNgrok(); stopGpu(); process.exit(0); }));
 
@@ -432,8 +626,9 @@ setTimeout(() => {
   console.log(`  Dashboard (this computer):  http://localhost:${HTTP_PORT}`);
   if (tls && ips.length) {
     console.log(`\n  Share this link with phones (same Wi-Fi):`);
-    ips.forEach(x => console.log(`      https://${x.ip}:${HTTPS_PORT}/c      (${x.name})`));
+    ips.forEach(x => console.log(`      https://${x.ip}:${HTTPS_PORT}/c${OPEN ? '' : '?k=' + TOKEN}      (${x.name})`));
     console.log(`  Phones will warn about the self-signed certificate → "Advanced" → "Proceed".`);
+    if (!OPEN) console.log(`  Join token (already inside the dashboard's QR code): ${TOKEN}`);
   }
   console.log(`\n  Simulator: OFF (only real phones). Turn it on from the dashboard to try http://localhost:${HTTP_PORT}/sim`);
   console.log(`  Public link: starting ngrok… (shown below and on the dashboard)`);

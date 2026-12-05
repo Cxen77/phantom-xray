@@ -3,6 +3,7 @@
  *   hidden from it       -> glowing translucent yellow x-ray silhouette (real outline/pose shared by the
  *                           camera that sees it), mapped into this view at the person's 3D position
  *   outside the frame    -> yellow edge arrow with bearing + distance
+ *   nobody sees it now   -> dashed "last seen" figure with a growing uncertainty ring (track is coasting)
  * All drawing happens in the camera's pixel space (cam.K.W x cam.K.H). */
 (function () {
   'use strict';
@@ -90,19 +91,42 @@
   function camOf(world, id) { return (world.cams || []).find(c => c.id === id); }
 
   /** X-ray ghosts for everything tracked by other cameras but not seen by this one. Returns tap regions. */
-  function drawGhosts(ctx, cam, world, selfId, lw, now) {
+  /** Does one of my own detections cover this projected figure? Then I can see the person myself: no x-ray. */
+  function seenInImage(P, localDets) {
+    if (!localDets || !localDets.length) return false;
+    const xs = P.map(p => p[0]), ys = P.map(p => p[1]);
+    const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+    const area = Math.max(1, (x1 - x0) * (y1 - y0)), cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+    for (const d of localDets) {
+      if (d.cls !== 'person') continue;
+      const [bx, by, bw, bh] = d.bbox;
+      const iw = Math.min(x1, bx + bw) - Math.max(x0, bx), ih = Math.min(y1, by + bh) - Math.max(y0, by);
+      if (iw <= 0 || ih <= 0) continue;
+      const inter = iw * ih, iou = inter / (area + bw * bh - inter);
+      // strong overlap, or the figure's middle sits inside a detection of similar size
+      if (iou > 0.3 || (cx > bx && cx < bx + bw && cy > by && cy < by + bh && bh > 0.5 * (y1 - y0) && bh < 2 * (y1 - y0))) return true;
+    }
+    return false;
+  }
+
+  function drawGhosts(ctx, cam, world, selfId, lw, now, localDets) {
     const hits = [];
     if (!cam || !world || !world.tracks) return hits;
     const W = cam.K.W, H = cam.K.H;
     const pulse = 0.5 + 0.5 * Math.sin(now / 180);
     for (const tr of world.tracks) {
+      if (tr.self === selfId) continue;          // that is me
       const others = tr.seenBy.filter(id => id !== selfId);
-      if (tr.seenBy.includes(selfId) || !others.length) continue;
+      if (tr.seenBy.includes(selfId)) continue;
+      const coast = !!tr.coast, team = !!tr.self;   // team: a device reports its own wearer's position
+      if (!others.length && !coast && !team) continue;   // brief gap: wait until it is really coasting
       const hgt = Math.max(0.3, tr.h), wid = Math.max(0.35, tr.w);
       const q = G.objectQuad(cam, tr.x, tr.y, wid, hgt);
-      const src = (tr.shape && tr.shape.from && others.includes(tr.shape.from)) ? tr.shape.from : others[0];
+      if (q.visible && q.inFrame && !coast && seenInImage(q.pts, localDets)) continue;   // I see this person directly
+      const src = coast ? (tr.lastBy || (tr.shape && tr.shape.from)) : (tr.shape && tr.shape.from && others.includes(tr.shape.from)) ? tr.shape.from : (others[0] || tr.self);
       const sc = camOf(world, src);
       const name = sc ? sc.name : src;
+      const fade = coast ? Math.max(0.25, 1 - (tr.stale || 0) / 9000) : 1;
       if (q.visible && q.inFrame) {
         const P = q.pts;
         // mirror the shared silhouette if we look at the person from the opposite side to the source camera
@@ -112,20 +136,22 @@
           mirror = a[0] * b[0] + a[1] * b[1] < 0;
         }
         const map = (s, t) => bil(P, mirror ? 1 - s : s, t);
-        // ground ring
+        // ground ring (radius = position uncertainty when coasting)
+        ctx.save();
+        ctx.globalAlpha = fade;
+        if (coast) ctx.setLineDash([lw * 3, lw * 3]);
         ctx.beginPath();
         let pen = false;
         for (let i = 0; i <= 32; i++) {
-          const a = i / 32 * Math.PI * 2, r = wid * 0.75;
+          const a = i / 32 * Math.PI * 2, r = coast ? Math.max(wid * 0.75, tr.unc || 0) : wid * 0.75;
           const p = G.project(cam, [tr.x + Math.cos(a) * r, tr.y + Math.sin(a) * r, 0]);
           if (p[2] <= 0) { pen = false; continue; }
           pen ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]); pen = true;
         }
         ctx.strokeStyle = `rgba(255,212,0,${0.5 + 0.4 * pulse})`; ctx.lineWidth = lw * 1.4; ctx.stroke();
         // silhouette
-        ctx.save();
-        ctx.shadowColor = YEL; ctx.shadowBlur = lw * 10;
-        ctx.fillStyle = `rgba(255,212,0,${0.30 + 0.14 * pulse})`;
+        ctx.shadowColor = YEL; ctx.shadowBlur = lw * (coast ? 4 : 10);
+        ctx.fillStyle = `rgba(255,212,0,${coast ? 0.12 : 0.30 + 0.14 * pulse})`;
         ctx.strokeStyle = YEL; ctx.lineWidth = lw * 1.4;
         const shape = tr.shape;
         if (shape && shape.ol && shape.ol.length > 6) {
@@ -139,14 +165,17 @@
           poly(ctx, P); ctx.fill(); ctx.stroke();
         }
         ctx.restore();
-        if (shape && shape.kp) skeleton(ctx, shape.kp.map(([s, t, c]) => [...map(s, t), c]), lw * 0.9, 'rgba(255,255,255,0.85)');
+        if (shape && shape.kp && !coast) skeleton(ctx, shape.kp.map(([s, t, c]) => [...map(s, t), c]), lw * 0.9, 'rgba(255,255,255,0.85)');
         if (tr.cls !== 'person') {
           ctx.setLineDash([lw * 3, lw * 2]); ctx.strokeStyle = 'rgba(255,212,0,0.7)'; ctx.lineWidth = lw * 0.8;
           poly(ctx, P); ctx.stroke(); ctx.setLineDash([]);
         }
         const xs = P.map(p => p[0]), ys = P.map(p => p[1]);
         const top = Math.min(...ys), cx = (Math.min(...xs) + Math.max(...xs)) / 2;
-        const l = label(ctx, cx, top - lw * 2, `◆ X-RAY T${tr.id} ${tr.cls.toUpperCase()} ${q.dist.toFixed(1)}m · via ${name}`, '#111', lw, YEL);
+        const txt = coast ? `◇ LAST SEEN ${((tr.stale || 0) / 1000).toFixed(0)}s · T${tr.id} ${q.dist.toFixed(1)}m · ${name}`
+          : team ? `◆ TEAM ${(camOf(world, tr.self) || {}).name || 'T' + tr.id} ${q.dist.toFixed(1)}m`
+          : `◆ X-RAY T${tr.id} ${tr.cls.toUpperCase()} ${q.dist.toFixed(1)}m · via ${name}`;
+        const l = label(ctx, cx, top - lw * 2, txt, '#111', lw, coast ? 'rgba(255,212,0,0.55)' : YEL);
         hits.push({ track: tr, src, x: Math.min(Math.min(...xs), l.x), y: Math.min(top, l.y), w: Math.max(Math.max(...xs) - Math.min(...xs), l.w), h: Math.max(...ys) - Math.min(top, l.y) });
       } else {
         const ang = q.angle, right = ang > 0, behind = Math.abs(ang) > Math.PI / 2;
@@ -160,11 +189,29 @@
         ctx.restore();
         const deg = Math.round(ang * 180 / Math.PI);
         const lx = right ? W - lw * 42 : lw * 42;
-        const l = label(ctx, lx, y + lw * 18, `T${tr.id} ${tr.cls} ${q.dist.toFixed(1)}m ${deg > 0 ? '→' : '←'}${Math.abs(deg)}°${behind ? ' BEHIND' : ''}`, '#111', lw, YEL);
+        const l = label(ctx, lx, y + lw * 18, `${coast ? 'last ' : ''}T${tr.id} ${tr.cls} ${q.dist.toFixed(1)}m ${deg > 0 ? '→' : '←'}${Math.abs(deg)}°${behind ? ' BEHIND' : ''}`, '#111', lw, coast ? 'rgba(255,212,0,0.55)' : YEL);
         hits.push({ track: tr, src, x: l.x, y: y - lw * 12, w: l.w, h: lw * 30 });
       }
     }
     return hits;
+  }
+
+  /** Shown when this camera has no pose yet: say so, instead of silently drawing nothing. */
+  function notLocalized(ctx, world, selfId, W, H, lw) {
+    const n = ((world && world.tracks) || []).filter(t => !t.seenBy.includes(selfId)).length;
+    const lines = ['THIS CAMERA IS NOT ON THE MAP YET',
+      n ? `${n} ${n === 1 ? 'person is' : 'people are'} tracked by other cameras — calibrate to see them here` : 'Calibrate it to see people that other cameras track'];
+    ctx.save();
+    ctx.font = `700 ${Math.round(lw * 7)}px ui-monospace, Menlo, monospace`;
+    const w = Math.max(...lines.map(t => ctx.measureText(t).width)) + lw * 12, h = lw * 26;
+    const x = (W - w) / 2, y = H * 0.42;
+    ctx.fillStyle = 'rgba(0,0,0,0.7)'; ctx.fillRect(x, y, w, h);
+    ctx.strokeStyle = YEL; ctx.lineWidth = lw; ctx.strokeRect(x, y, w, h);
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillStyle = YEL; ctx.fillText(lines[0], W / 2, y + h * 0.32);
+    ctx.font = `600 ${Math.round(lw * 5.5)}px ui-monospace, Menlo, monospace`;
+    ctx.fillStyle = '#ddd'; ctx.fillText(lines[1], W / 2, y + h * 0.7);
+    ctx.restore();
   }
 
   /** Heading-up minimap around this camera. */
@@ -235,5 +282,5 @@
     }
   }
 
-  window.HUD = { drawLocal, drawGhosts, drawMinimap, tagLocal, drawMarkers, label, skeleton, YEL, CYAN, RED };
+  window.HUD = { drawLocal, drawGhosts, drawMinimap, tagLocal, drawMarkers, notLocalized, label, skeleton, YEL, CYAN, RED };
 })();

@@ -75,6 +75,16 @@ for (const cs of cases) {
   console.log(`  ${cs.name}: found ids [${dets.map(d => d.id)}] using [${sol && sol.ids}], pos err ${err.toFixed(3)} m, angle err ${angErr.toFixed(2)}°, ${ms} ms (render+detect)`);
   ok(err < 0.1 && angErr < 2, cs.name);
 }
+// the lens field of view is recovered from two markers when it is not the assumed one
+for (const trueFov of [82, 90]) {
+  const truth = G.lookAt([0.9, 1.5, 1.7], [3.5, 2.15, 0.6], W, H, trueFov);
+  const dets = M.detect(render(truth, markers, W, H));
+  const up = [truth.R[0][2], truth.R[1][2], truth.R[2][2]];
+  const est = M.estimateFov(dets, markers, W, H, { up });
+  console.log(`  lens ${trueFov} deg: estimated ${est ? est.fov.toFixed(1) + ' (sureness ' + est.gain.toFixed(1) + ')' : 'none'} from ${dets.length} markers`);
+  ok(dets.length >= 2 && est && Math.abs(est.fov - trueFov) < 3, `lens field of view found from markers (${trueFov} deg)`);
+}
+ok(M.estimateFov([], markers, W, H) === null, 'no lens estimate without two markers');
 // speed of detection alone
 {
   const truth = G.lookAt(cases[0].C, cases[0].T, W, H, FOV);

@@ -1,16 +1,121 @@
-:root { --yel: #FFD400; --cyan: #3CF0FF; --bg: #0b0d10; --panel: #13161b; --line: #262b33; --text: #e8eaed; --muted: #8a93a0; }
+/* EYE design tokens + base components.
+ * Neutral UI with one blue accent for actions (style after the MIT "Chronicle" shadcn template);
+ * YELLOW is reserved for people (tracked / x-ray), CYAN for cameras. Dark is the default (phone + simulator);
+ * the dashboard can switch to light with <html data-theme="light">. */
+@font-face { font-family: 'Hanken Grotesk'; src: url(/fonts/hanken-grotesk.woff2) format('woff2'); font-weight: 400 700; font-display: swap; }
+@font-face { font-family: 'JetBrains Mono'; src: url(/fonts/jetbrains-mono.woff2) format('woff2'); font-weight: 400 700; font-display: swap; }
+
+:root {
+  color-scheme: dark;
+  --font-sans: 'Hanken Grotesk', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  --radius: 10px;
+  --background: #0b0e15; --foreground: #ebeff4;
+  --card: #131720; --popover: #171c25;
+  --primary: #5d92f6; --primary-foreground: #070d1a;
+  --secondary: #1e232d; --muted-bg: #1c202a; --muted-foreground: #9ba5b5;
+  --accent: #1c2842; --accent-foreground: #b9d2ff;
+  --destructive: #fd736f; --success: #65c98c; --warning: #e8b45e; --info: #6dbbe8; --sim: #b9a2ff;
+  --border: #262b36; --input: #2d333e; --ring: #5d92f6;
+  --sidebar: #080b12; --sidebar-border: #212630;
+  --surface-shadow: 0 0 0 1px #ffffff0a, 0 1px 2px #0006;
+  --surface-shadow-raised: 0 0 0 1px #ffffff14, 0 16px 36px -20px #000000bf;
+  /* domain colours */
+  --yel: #FFD400; --person: #FFD400; --person-ring: #FFD400; --cyan: #3CF0FF; --cam: #3CF0FF;
+  --map-bg: #0d1118; --map-grid: #171c25; --map-axis: #2a313d; --map-label: #ebeff4; --map-faint: #5b6475;
+  --map-wall: #c9ced6; --map-ink: #ebeff4; --sim-wall: rgba(185, 162, 255, 0.75);
+  /* legacy names used by the phone / simulator pages */
+  --bg: var(--background); --panel: var(--card); --line: var(--border); --text: var(--foreground);
+}
+[data-theme="light"] {
+  color-scheme: light;
+  --background: #f4f7fa; --foreground: #0d1420;
+  --card: #fdfeff; --popover: #fdfeff;
+  --primary: #285dd2; --primary-foreground: #f7fafe;
+  --secondary: #e9eef5; --muted-bg: #edf0f6; --muted-foreground: #4b5465;
+  --accent: #e5eeff; --accent-foreground: #1543a8;
+  --destructive: #c51d28; --success: #006839; --warning: #a2650a; --info: #005d8b; --sim: #6a4fd1;
+  --border: #dbe0e8; --input: #d2d8e1; --ring: #285dd2;
+  --sidebar: #f8fafc; --sidebar-border: #e3e8ef;
+  --surface-shadow: 0 1px 2px 0 #0000000d;
+  --surface-shadow-raised: 0 4px 6px -1px #0000001a, 0 2px 4px -2px #0000001a;
+  --person: #FFD400; --person-ring: #b38700; --cam: #0593bf;
+  --map-bg: #fbfcfe; --map-grid: #edf0f5; --map-axis: #cfd6e0; --map-label: #0d1420; --map-faint: #8a93a3;
+  --map-wall: #4b5465; --map-ink: #0d1420; --sim-wall: rgba(106, 79, 209, 0.7);
+}
+
 * { box-sizing: border-box; }
-body { font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; color: var(--text); background: var(--bg); }
-button { cursor: pointer; font: inherit; }
-input, select { font: inherit; background: #0d0f13; color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; }
-.muted { color: var(--muted); }
-.small { font-size: 12px; }
-.primary { background: var(--yel); color: #111; border: 0; border-radius: 10px; padding: 12px 16px; font-weight: 700; width: 100%; }
-.btn { background: #1c2027; color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; font-size: 13px; }
-.btn:hover { border-color: #3a414c; }
-.btn.on { background: var(--yel); color: #111; border-color: var(--yel); }
-.logo { font: 800 28px ui-monospace, Menlo, monospace; letter-spacing: 4px; }
+body { font-family: var(--font-sans); color: var(--foreground); background: var(--background); -webkit-font-smoothing: antialiased; }
+button { cursor: pointer; font: inherit; color: inherit; }
+a { color: inherit; }
+.mono { font-family: var(--font-mono); }
+.muted { color: var(--muted-foreground); }
+.small { font-size: 12.5px; }
+code { font-family: var(--font-mono); font-size: 0.92em; background: var(--muted-bg); padding: 1px 5px; border-radius: 5px; }
+
+input, select {
+  font: inherit; font-size: 13px; color: var(--foreground); background: transparent; border: 1px solid var(--input);
+  border-radius: 8px; height: 32px; padding: 0 9px; outline: none; transition: border-color .15s, box-shadow .15s;
+}
+input:focus, select:focus { border-color: var(--ring); box-shadow: 0 0 0 3px color-mix(in oklab, var(--ring) 25%, transparent); }
+select option { background: var(--popover); color: var(--foreground); }
+
+/* buttons */
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 32px; padding: 0 12px;
+  border-radius: 8px; border: 1px solid var(--border); background: var(--card); color: var(--foreground);
+  font: 500 13px var(--font-sans); white-space: nowrap; text-decoration: none; box-shadow: var(--surface-shadow);
+  transition: background .15s, border-color .15s, color .15s, transform .05s;
+}
+.btn:hover { background: var(--muted-bg); }
+.btn:active { transform: translateY(1px); }
+.btn:disabled { opacity: .5; pointer-events: none; }
+.btn:focus-visible { outline: none; box-shadow: 0 0 0 3px color-mix(in oklab, var(--ring) 40%, transparent); }
+.btn svg { width: 15px; height: 15px; flex: none; }
+.btn-primary { background: var(--primary); color: var(--primary-foreground); border-color: transparent; }
+.btn-primary:hover { background: color-mix(in oklab, var(--primary) 88%, var(--foreground)); }
+.btn-ghost { background: transparent; border-color: transparent; box-shadow: none; }
+.btn-ghost:hover { background: var(--muted-bg); }
+.btn-danger { color: var(--destructive); }
+.btn-icon { width: 32px; padding: 0; }
+.btn-sm { height: 28px; padding: 0 9px; font-size: 12.5px; }
+.btn.on { background: var(--accent); color: var(--accent-foreground); border-color: color-mix(in oklab, var(--accent-foreground) 25%, transparent); }
+
+/* segmented toggle group */
+.seg { display: inline-flex; gap: 2px; padding: 3px; background: var(--muted-bg); border-radius: 9px; }
+.seg button { border: 0; background: transparent; height: 26px; padding: 0 10px; border-radius: 7px; font: 500 12.5px var(--font-sans); color: var(--muted-foreground); }
+.seg button:hover { color: var(--foreground); }
+.seg button.on { background: var(--card); color: var(--foreground); box-shadow: var(--surface-shadow-raised); }
+
+/* badges */
+.badge { display: inline-flex; align-items: center; gap: 5px; height: 21px; padding: 0 8px; border-radius: 999px; font: 500 11.5px var(--font-sans);
+  border: 1px solid var(--border); color: var(--muted-foreground); background: transparent; white-space: nowrap; }
+.badge::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: currentColor; display: none; }
+.badge.dot::before { display: block; }
+.badge.ok { color: var(--success); border-color: color-mix(in oklab, var(--success) 35%, transparent); background: color-mix(in oklab, var(--success) 10%, transparent); }
+.badge.warn { color: var(--warning); border-color: color-mix(in oklab, var(--warning) 35%, transparent); background: color-mix(in oklab, var(--warning) 10%, transparent); }
+.badge.bad { color: var(--destructive); border-color: color-mix(in oklab, var(--destructive) 35%, transparent); background: color-mix(in oklab, var(--destructive) 10%, transparent); }
+.badge.info { color: var(--primary); border-color: color-mix(in oklab, var(--primary) 35%, transparent); background: color-mix(in oklab, var(--primary) 10%, transparent); }
+.badge.sim { color: var(--sim); border-color: color-mix(in oklab, var(--sim) 35%, transparent); background: color-mix(in oklab, var(--sim) 10%, transparent); }
+
+/* cards */
+.card { background: var(--card); border: 1px solid var(--border); border-radius: 16px; box-shadow: var(--surface-shadow); min-width: 0; }
+.card-h { display: flex; align-items: center; gap: 10px; padding: 16px 18px 0; min-height: 48px; }
+.card-t { display: flex; align-items: center; gap: 8px; font: 600 15px var(--font-sans); margin: 0; }
+.card-t svg { width: 17px; height: 17px; color: var(--primary); flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.card-b { padding: 14px 18px 18px; }
+.grow { flex: 1; }
+
+/* logo (phone + simulator pages) */
+.logo { font: 700 26px var(--font-mono); letter-spacing: 4px; }
 .logo span { color: var(--yel); }
-.startscreen { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; background: radial-gradient(circle at 50% 30%, #1a1f27, #000); z-index: 20; padding: 20px; }
-.startscreen .card { width: 100%; max-width: 380px; background: #0e1116e6; border: 1px solid var(--line); border-radius: 16px; padding: 22px; display: flex; flex-direction: column; gap: 12px; }
-.startscreen label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); }
+
+/* phone start screen */
+.primary { background: var(--yel); color: #111; border: 0; border-radius: 10px; padding: 12px 16px; font: 700 15px var(--font-sans); width: 100%; }
+.startscreen { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; z-index: 20; padding: 20px;
+  background: radial-gradient(circle at 50% 25%, #1a2130, #05070b 70%); }
+.startscreen .card { width: 100%; max-width: 380px; background: color-mix(in oklab, var(--card) 92%, transparent); backdrop-filter: blur(12px);
+  border-radius: 18px; padding: 24px; display: flex; flex-direction: column; gap: 12px; box-shadow: var(--surface-shadow-raised); }
+.startscreen .card p { margin: 0; line-height: 1.5; font-size: 14px; }
+.startscreen label { display: flex; flex-direction: column; gap: 6px; font-size: 13px; font-weight: 500; color: var(--muted-foreground); }
+.startscreen input, .startscreen select { height: 40px; font-size: 15px; }

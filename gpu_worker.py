@@ -1,8 +1,17 @@
 #!/usr/bin/env python3
 """
-EYE local GPU compute worker: real YOLO segmentation + pose on CUDA.
-Accepts raw JPEG frames on POST /detect and returns exact YOLO body outlines,
-bounding boxes, 17 COCO keypoints, and foot anchors in image pixels.
+EYE detection worker: YOLO pose (every frame) + YOLO segmentation (every Nth frame per camera).
+
+- Device: NVIDIA CUDA (half precision, TensorRT engine if built) > Apple GPU (MPS) > CPU.
+- Batching: frames from all cameras that arrive while the model is busy are run together as one batch.
+- Stale frames are dropped: if a camera sends a new frame before its old one started, the old one is
+  answered with {"dropped": true} and only the newest frame is processed.
+- Every reply carries per-stage timings (queue, decode, infer, post) in milliseconds.
+
+POST /detect?cam=<id>&conf=..&objects=0|1&outline=0|1   body: JPEG   -> JSON
+GET  /health                                                         -> JSON status
+Environment: EYE_GPU_PORT, EYE_YOLO_POSE, EYE_YOLO_SEG, EYE_IMGSZ (640), EYE_SEG_EVERY (auto: 1 on NVIDIA, 2 on Apple GPU, 3 on CPU), EYE_RETINA (auto: on for NVIDIA), EYE_OUTLINE_PTS (64),
+             EYE_MAX_BATCH (8), EYE_DEVICE (cuda|mps|cpu, default auto).
 """
 import json
 import os
@@ -13,8 +22,6 @@ from urllib.parse import parse_qs, urlparse
 
 import cv2
 import numpy as np
-import torch
-from ultralytics import YOLO
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 MODEL_DIR = os.path.join(ROOT, "data", "models")
@@ -23,24 +30,73 @@ os.makedirs(MODEL_DIR, exist_ok=True)
 PORT = int(os.environ.get("EYE_GPU_PORT", "8765"))
 SEG_WEIGHTS = os.environ.get("EYE_YOLO_SEG", os.path.join(MODEL_DIR, "yolo11s-seg.pt"))
 POSE_WEIGHTS = os.environ.get("EYE_YOLO_POSE", os.path.join(MODEL_DIR, "yolo11n-pose.pt"))
+IMGSZ = int(os.environ.get("EYE_IMGSZ", "640"))
+SEG_EVERY_ENV = os.environ.get("EYE_SEG_EVERY", "auto").lower()
+SEG_EVERY = 3 if SEG_EVERY_ENV == "auto" else max(1, int(SEG_EVERY_ENV))   # "auto": 1 on NVIDIA, 2 on Apple GPU, 3 on CPU
+RETINA_ENV = os.environ.get("EYE_RETINA", "auto").lower()                 # full-resolution masks: sharper outline edges
+RETINA = RETINA_ENV == "1"
+OUTLINE_PTS = max(24, int(os.environ.get("EYE_OUTLINE_PTS", "64")))
+MAX_BATCH = max(1, int(os.environ.get("EYE_MAX_BATCH", "8")))
+SEG_CACHE_S = 0.6        # reuse a camera's last segmentation outlines for this long
+CARRY_SEG_ONLY_S = 0.25  # people found only by segmentation are carried over to pose-only frames this long
+LOW_CONF = 0.15          # weak detections are kept only when they continue a person already being tracked
+TRACK_KEEP_S = 1.2       # a per-camera track id survives this long without a detection
 
-USE_CUDA = torch.cuda.is_available()
-DEVICE = 0 if USE_CUDA else "cpu"
-DEVICE_NAME = torch.cuda.get_device_name(0) if USE_CUDA else "CPU"
+DEVICE = "cpu"
+DEVICE_NAME = "CPU"
+HALF = False
+PREC = {}  # precision kwargs for predict(): {"quantize": 16} on new Ultralytics, {"half": True} on old
 
-INFER_LOCK = threading.Lock()
 STATE = {
     "ready": False,
     "error": None,
     "device": DEVICE_NAME,
-    "cuda": USE_CUDA,
-    "models": [os.path.basename(SEG_WEIGHTS), os.path.basename(POSE_WEIGHTS)],
+    "cuda": False,
+    "half": False,
+    "models": [],
+    "imgsz": IMGSZ,
+    "seg_every": SEG_EVERY,
     "ms_ema": 0.0,
+    "batch_ema": 0.0,
     "frames": 0,
+    "dropped": 0,
 }
 
 SEG_MODEL = None
 POSE_MODEL = None
+
+
+def pick_device():
+    """CUDA (NVIDIA) > MPS (Apple GPU) > CPU, overridable with EYE_DEVICE."""
+    import torch
+    want = os.environ.get("EYE_DEVICE", "auto").lower()
+    if want in ("auto", "cuda") and torch.cuda.is_available():
+        return 0, torch.cuda.get_device_name(0), True
+    mps = getattr(torch.backends, "mps", None)
+    if want in ("auto", "mps") and mps is not None and mps.is_available():
+        return "mps", "Apple GPU (MPS)", False
+    return "cpu", "CPU", False
+
+
+def precision_kwargs(half):
+    """Half precision on CUDA. Newer Ultralytics replaced `half` with `quantize`."""
+    if not half:
+        return {}
+    try:
+        from ultralytics.cfg import DEFAULT_CFG_DICT
+        if "quantize" in DEFAULT_CFG_DICT:
+            return {"quantize": 16}
+    except Exception:
+        pass
+    return {"half": True}
+
+
+def weights_for(pt_path, cuda):
+    """Use a TensorRT engine next to the .pt file when one has been built (CUDA only)."""
+    eng = os.path.splitext(pt_path)[0] + ".engine"
+    if cuda and os.path.exists(eng):
+        return eng
+    return pt_path
 
 
 def box_metrics(a, b):
@@ -61,7 +117,8 @@ def box_metrics(a, b):
     }
 
 
-def poly_from_mask_xy(pts, max_verts=56):
+def poly_from_mask_xy(pts, max_verts=None):
+    max_verts = max_verts or OUTLINE_PTS
     if pts is None or len(pts) < 3:
         return None
     arr = np.asarray(pts, dtype=np.float32)
@@ -230,151 +287,336 @@ def dedupe_people(people):
 
 
 def warmup_and_load():
-    global SEG_MODEL, POSE_MODEL
+    global SEG_MODEL, POSE_MODEL, DEVICE, DEVICE_NAME, HALF, PREC, SEG_EVERY, RETINA
     try:
-        print(f"Loading YOLO models on {DEVICE_NAME} (cuda={USE_CUDA})...", flush=True)
-        SEG_MODEL = YOLO(SEG_WEIGHTS)
-        POSE_MODEL = YOLO(POSE_WEIGHTS)
-        dummy = np.zeros((384, 384, 3), dtype=np.uint8)
-        with INFER_LOCK:
-            SEG_MODEL.predict(dummy, imgsz=512, conf=0.25, classes=[0], retina_masks=True, verbose=False, device=DEVICE)
-            POSE_MODEL.predict(dummy, imgsz=512, conf=0.2, verbose=False, device=DEVICE)
+        from ultralytics import YOLO
+        DEVICE, DEVICE_NAME, cuda = pick_device()
+        if SEG_EVERY_ENV == "auto":   # a real mask on every frame where the GPU can afford it
+            SEG_EVERY = 1 if cuda else 2 if DEVICE == "mps" else 3
+        if RETINA_ENV == "auto":
+            RETINA = bool(cuda)
+        STATE.update(seg_every=SEG_EVERY, retina=RETINA)
+        HALF = cuda
+        PREC = precision_kwargs(HALF)
+        STATE.update(device=DEVICE_NAME, cuda=cuda, half=HALF)
+        pose_w, seg_w = weights_for(POSE_WEIGHTS, cuda), weights_for(SEG_WEIGHTS, cuda)
+        STATE["models"] = [os.path.basename(pose_w), os.path.basename(seg_w)]
+        print(f"Loading {STATE['models']} on {DEVICE_NAME} (half={HALF}, imgsz={IMGSZ}, seg every {SEG_EVERY}, retina masks {RETINA})...", flush=True)
+        POSE_MODEL = YOLO(pose_w, task="pose")
+        SEG_MODEL = YOLO(seg_w, task="segment")
+        dummy = np.zeros((360, 640, 3), dtype=np.uint8)
+        for _ in range(2):
+            POSE_MODEL.predict([dummy], imgsz=IMGSZ, conf=0.3, verbose=False, device=DEVICE, **PREC)
+            SEG_MODEL.predict([dummy], imgsz=IMGSZ, conf=0.3, classes=[0], verbose=False, device=DEVICE, retina_masks=RETINA, **PREC)
         STATE["ready"] = True
-        print(f"GPU worker READY on {DEVICE_NAME}!", flush=True)
+        print(f"Detection worker READY on {DEVICE_NAME}", flush=True)
     except Exception as exc:
         STATE["error"] = str(exc)
-        print(f"GPU worker failed to load: {exc}", flush=True)
+        print(f"Detection worker failed to load: {exc}", flush=True)
 
 
-def run_detect(jpeg_bytes, conf=0.25, show_objects=False, want_outline=True):
-    if not STATE["ready"]:
-        return {"ready": False, "error": STATE["error"], "device": DEVICE_NAME, "dets": [], "w": 0, "h": 0, "ms": 0}
-    arr = np.frombuffer(jpeg_bytes, dtype=np.uint8)
-    img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
-    if img is None:
-        return {"ready": True, "device": DEVICE_NAME, "dets": [], "w": 0, "h": 0, "ms": 0}
-    H, W = img.shape[:2]
-    t0 = time.perf_counter()
+def remap_outline(ol, src, dst):
+    """Move an outline drawn for box `src` onto box `dst` (both [x, y, w, h])."""
+    sx = dst[2] / max(1e-3, src[2])
+    sy = dst[3] / max(1e-3, src[3])
+    return [[round(dst[0] + (x - src[0]) * sx, 1), round(dst[1] + (y - src[1]) * sy, 1)] for x, y in ol]
 
-    person_conf = max(0.40, conf)
-    with INFER_LOCK:
-        seg_res = SEG_MODEL.predict(
-            img,
-            imgsz=512,
-            conf=conf if show_objects else person_conf,
-            classes=None if show_objects else [0],
-            retina_masks=True,
-            verbose=False,
-            device=DEVICE,
-        )[0]
-        pose_res = POSE_MODEL.predict(
-            img,
-            imgsz=512,
-            conf=0.35,
-            verbose=False,
-            device=DEVICE,
-        )[0]
 
+def warp_outline(ol, kp0, kp1, src, dst):
+    """Move a mask outline from an earlier frame onto the person's current pose.
+
+    Each outline point follows the body joints near it (inverse-distance weighting of the joints' movement
+    between the two frames), so a swinging arm or a stepping leg drags its own part of the outline instead
+    of the whole shape only sliding with the box. Falls back to the box move when too few joints are known."""
+    if not kp0 or not kp1:
+        return remap_outline(ol, src, dst)
+    a = np.asarray(kp0, dtype=np.float32)
+    b = np.asarray(kp1, dtype=np.float32)
+    good = (a[:, 2] > 0.35) & (b[:, 2] > 0.35)
+    if int(good.sum()) < 4:
+        return remap_outline(ol, src, dst)
+    j0, mv = a[good, :2], b[good, :2] - a[good, :2]
+    pts = np.asarray(ol, dtype=np.float32)
+    soft = (0.10 * float(np.hypot(src[2], src[3]))) ** 2 + 1.0       # keeps the blend smooth between joints
+    d2 = ((pts[:, None, :] - j0[None, :, :]) ** 2).sum(axis=2)
+    w = 1.0 / (d2 + soft) ** 2
+    out = pts + (w[:, :, None] * mv[None, :, :]).sum(axis=1) / w.sum(axis=1, keepdims=True)
+    return [[round(float(x), 1), round(float(y), 1)] for x, y in out]
+
+
+def match_boxes(a_list, b_list, key=lambda d: d["bbox"]):
+    """Greedy best-overlap pairing. Returns list of (i, j) index pairs."""
+    cand = []
+    for i, a in enumerate(a_list):
+        for j, b in enumerate(b_list):
+            m = box_metrics(key(a), key(b))
+            if m["iou"] > 0.22 or m["ioMin"] > 0.35:
+                cand.append((m["iou"] + 0.5 * m["ioMin"], i, j))
+    cand.sort(reverse=True)
+    used_a, used_b, out = set(), set(), []
+    for _, i, j in cand:
+        if i in used_a or j in used_b:
+            continue
+        used_a.add(i)
+        used_b.add(j)
+        out.append((i, j))
+    return out
+
+
+def pose_people(pose_res, H, conf):
+    """People from the pose model: box + 17 keypoints + foot point. This is the primary person detector."""
     people = []
-    others = []
+    if pose_res is None or pose_res.boxes is None or pose_res.keypoints is None or len(pose_res.boxes) == 0:
+        return people
+    pxyxy = pose_res.boxes.xyxy.cpu().numpy()
+    pconfs = pose_res.boxes.conf.cpu().numpy()
+    pkps = pose_res.keypoints.data.cpu().numpy()
+    for i in range(len(pconfs)):
+        x1, y1, x2, y2 = pxyxy[i]
+        bw, bh = float(x2 - x1), float(y2 - y1)
+        score = float(pconfs[i])
+        if bw < 10 or bh < 20 or score < conf:
+            continue
+        kp = [[round(float(kx), 1), round(float(ky), 1), round(float(kc), 2)] for kx, ky, kc in pkps[i]]
+        if sum(1 for k in kp if k[2] > 0.35) < 3:
+            continue
+        bbox = [round(float(x1), 1), round(float(y1), 1), round(bw, 1), round(bh, 1)]
+        foot, f_est, est_top, est_h = foot_from_kp(kp, bbox, H)
+        people.append({"bbox": bbox, "cls": "person", "score": round(score, 3), "kp": kp, "outline": None,
+                       "foot": foot, "footEst": f_est, "estTop": est_top, "estH": est_h})
+    return people
 
+
+def seg_dets(seg_res, conf, show_objects, want_outline):
+    """People (with mask outlines) and other objects from the segmentation model."""
+    people, others = [], []
+    if seg_res is None or seg_res.boxes is None or len(seg_res.boxes) == 0:
+        return people, others
     masks_xy = seg_res.masks.xy if (want_outline and seg_res.masks is not None) else None
-    if seg_res.boxes is not None and len(seg_res.boxes) > 0:
-        xyxy = seg_res.boxes.xyxy.cpu().numpy()
-        confs = seg_res.boxes.conf.cpu().numpy()
-        clss = seg_res.boxes.cls.cpu().numpy().astype(int)
-        for i in range(len(clss)):
-            x1, y1, x2, y2 = xyxy[i]
-            bw, bh = float(x2 - x1), float(y2 - y1)
-            if bw < 18 or bh < 24:
-                continue
-            bbox = [round(float(x1), 1), round(float(y1), 1), round(bw, 1), round(bh, 1)]
-            cls_name = str(seg_res.names[clss[i]])
-            score = float(confs[i])
-            if cls_name == "person" and score < person_conf:
-                continue
-            ol = poly_from_mask_xy(masks_xy[i]) if (masks_xy is not None and i < len(masks_xy)) else None
-            if cls_name == "person" and want_outline and ol is None:
-                continue  # skip amorphous tiny false positives without a real mask
-            det = {
-                "bbox": bbox,
-                "cls": cls_name,
-                "score": round(score, 3),
-                "kp": None,
-                "outline": ol,
-                "foot": None,
-                "footEst": False,
-                "estTop": None,
-                "estH": None,
-            }
-            if cls_name == "person":
-                people.append(det)
-            elif show_objects:
-                others.append(det)
+    xyxy = seg_res.boxes.xyxy.cpu().numpy()
+    confs = seg_res.boxes.conf.cpu().numpy()
+    clss = seg_res.boxes.cls.cpu().numpy().astype(int)
+    for i in range(len(clss)):
+        x1, y1, x2, y2 = xyxy[i]
+        bw, bh = float(x2 - x1), float(y2 - y1)
+        score = float(confs[i])
+        if bw < 10 or bh < 16 or score < conf:
+            continue
+        bbox = [round(float(x1), 1), round(float(y1), 1), round(bw, 1), round(bh, 1)]
+        name = str(seg_res.names[clss[i]])
+        ol = poly_from_mask_xy(masks_xy[i]) if (masks_xy is not None and i < len(masks_xy)) else None
+        det = {"bbox": bbox, "cls": name, "score": round(score, 3), "kp": None, "outline": ol,
+               "foot": None, "footEst": False, "estTop": None, "estH": None}
+        if name == "person":
+            people.append(det)
+        elif show_objects:
+            others.append(det)
+    return people, others
 
-    # Match YOLO pose keypoints onto segmented people (only promote pose-only if high confidence + full joints)
-    if pose_res.boxes is not None and pose_res.keypoints is not None and len(pose_res.boxes) > 0:
-        pxyxy = pose_res.boxes.xyxy.cpu().numpy()
-        pconfs = pose_res.boxes.conf.cpu().numpy()
-        pkps = pose_res.keypoints.data.cpu().numpy()
-        for i in range(len(pconfs)):
-            x1, y1, x2, y2 = pxyxy[i]
-            bw, bh = float(x2 - x1), float(y2 - y1)
-            if bw < 18 or bh < 28:
+
+class CamState:
+    """Per-camera memory: frame counter and the last segmentation result (for frames without segmentation)."""
+    def __init__(self):
+        self.n = 0
+        self.seg_people = []
+        self.seg_kp = {}        # index in seg_people -> body joints of that person at segmentation time
+        self.seg_t = 0.0
+        self.last = time.time()
+        self.tracks = []        # per-camera person tracks: {tid, bbox, t, hits}
+        self.next_tid = 1
+
+
+def appearance(img, det):
+    """Colour signature of the torso (24 numbers, sum about 100): hue x saturation histogram. Cheap, no extra model.
+    Used by the hub to tell people apart across cameras and after a gap."""
+    if img is None:
+        return None
+    H, W = img.shape[:2]
+    x, y, w, h = det["bbox"]
+    kp = det.get("kp")
+    if kp and min(kp[5][2], kp[6][2], kp[11][2], kp[12][2]) > 0.35:
+        xs, ys = [kp[i][0] for i in (5, 6, 11, 12)], [kp[i][1] for i in (5, 6, 11, 12)]
+        x0, x1, y0, y1 = min(xs), max(xs), min(ys), max(ys)
+        pad = 0.12 * (x1 - x0)
+        x0, x1 = x0 + pad, x1 - pad
+    else:
+        x0, x1, y0, y1 = x + 0.28 * w, x + 0.72 * w, y + 0.2 * h, y + 0.55 * h
+    x0, x1, y0, y1 = int(max(0, x0)), int(min(W, x1)), int(max(0, y0)), int(min(H, y1))
+    if x1 - x0 < 4 or y1 - y0 < 6:
+        return None
+    hsv = cv2.cvtColor(img[y0:y1, x0:x1], cv2.COLOR_BGR2HSV)
+    hist = cv2.calcHist([hsv], [0, 1], None, [8, 3], [0, 180, 0, 256]).flatten()
+    tot = float(hist.sum())
+    if tot <= 0:
+        return None
+    return [int(round(v * 100.0 / tot)) for v in hist]
+
+
+def assign_ids(people, cam, conf, now):
+    """Give each person this camera's own stable id (`tid`). Weak detections (score under the threshold) are
+    kept only when they continue an established track, which bridges short dips in confidence."""
+    cam.tracks = [t for t in cam.tracks if now - t["t"] < TRACK_KEEP_S]
+    pairs = match_boxes(people, cam.tracks)
+    by_person = {i: j for i, j in pairs}
+    out = []
+    for i, p in enumerate(people):
+        j = by_person.get(i)
+        if j is None:
+            if p["score"] < conf:
                 continue
-            pb = [round(float(x1), 1), round(float(y1), 1), round(bw, 1), round(bh, 1)]
-            kp = [[round(float(kx), 1), round(float(ky), 1), round(float(kc), 2)] for kx, ky, kc in pkps[i]]
-            vis_kps = sum(1 for k in kp if k[2] > 0.35)
-            if vis_kps < 3:
+            tr = {"tid": cam.next_tid, "bbox": p["bbox"], "t": now, "hits": 1}
+            cam.next_tid += 1
+            cam.tracks.append(tr)
+        else:
+            tr = cam.tracks[j]
+            if p["score"] < conf and tr["hits"] < 3:
                 continue
-            foot, f_est, est_top, est_h = foot_from_kp(kp, pb, H)
+            tr["bbox"], tr["t"], tr["hits"] = p["bbox"], now, tr["hits"] + 1
+        p["tid"] = tr["tid"]
+        out.append(p)
+    return out
 
-            best_p, best_score = None, 0.0
-            for p in people:
-                m = box_metrics(p["bbox"], pb)
-                if m["iou"] > 0.22 or m["ioMin"] > 0.35:
-                    s = m["iou"] + 0.5 * m["ioMin"]
-                    if s > best_score:
-                        best_score = s
-                        best_p = p
 
-            if best_p is not None:
-                cur_cnt = sum(1 for k in (best_p["kp"] or []) if k[2] > 0.3)
-                new_cnt = sum(1 for k in kp if k[2] > 0.3)
-                if new_cnt > cur_cnt:
-                    best_p["kp"] = kp
-                    if foot:
-                        best_p["foot"] = foot
-                        best_p["footEst"] = f_est
-                        best_p["estTop"] = est_top
-                        best_p["estH"] = est_h
-            elif float(pconfs[i]) >= 0.65 and vis_kps >= 6:
-                ol = outline_from_kp_cv(kp, pb) if want_outline else None
-                people.append({
-                    "bbox": pb,
-                    "cls": "person",
-                    "score": round(float(pconfs[i]), 3),
-                    "kp": kp,
-                    "outline": ol,
-                    "foot": foot,
-                    "footEst": f_est,
-                    "estTop": est_top,
-                    "estH": est_h,
-                })
+def build_dets(pose_res, seg_res, H, conf, show_objects, want_outline, cam, now, img=None):
+    people = pose_people(pose_res, H, min(conf, LOW_CONF))
+    others = []
+    if seg_res is not None:
+        sp, others = seg_dets(seg_res, min(conf, LOW_CONF), show_objects, want_outline)
+        others = [o for o in others if o["score"] >= conf]
+        cam.seg_people, cam.seg_t, cam.seg_kp = sp, now, {}
+        pairs = match_boxes(people, sp)
+        matched = set()
+        for i, j in pairs:
+            matched.add(j)
+            cam.seg_kp[j] = people[i]["kp"]
+            if sp[j]["outline"]:
+                people[i]["outline"] = sp[j]["outline"]
+        people += [d for j, d in enumerate(sp) if j not in matched]   # seen by segmentation only
+    elif want_outline and cam.seg_people and now - cam.seg_t < SEG_CACHE_S:
+        pairs = match_boxes(people, cam.seg_people)
+        matched = set()
+        for i, j in pairs:
+            matched.add(j)
+            old = cam.seg_people[j]
+            if old["outline"]:
+                people[i]["outline"] = warp_outline(old["outline"], cam.seg_kp.get(j), people[i]["kp"], old["bbox"], people[i]["bbox"])
+        if now - cam.seg_t < CARRY_SEG_ONLY_S:
+            people += [dict(d, carried=True) for j, d in enumerate(cam.seg_people) if j not in matched]
+    if want_outline:
+        for p in people:
+            if not p["outline"] and p["kp"]:
+                p["outline"] = outline_from_kp_cv(p["kp"], p["bbox"])
+    people = assign_ids(dedupe_people(people), cam, conf, now)
+    for p in people:
+        p["app"] = appearance(img, p)
+    return people + others
 
-    people = dedupe_people(people)
-    ms = (time.perf_counter() - t0) * 1000.0
-    STATE["frames"] += 1
-    STATE["ms_ema"] = ms if STATE["frames"] == 1 else (0.85 * STATE["ms_ema"] + 0.15 * ms)
-    return {
-        "ready": True,
-        "device": DEVICE_NAME,
-        "cuda": USE_CUDA,
-        "w": W,
-        "h": H,
-        "ms": round(ms, 1),
-        "dets": people + others,
-    }
+
+class Job:
+    __slots__ = ("cam", "jpeg", "conf", "objects", "outline", "t_in", "event", "result")
+
+    def __init__(self, cam, jpeg, conf, objects, outline):
+        self.cam, self.jpeg, self.conf, self.objects, self.outline = cam, jpeg, conf, objects, outline
+        self.t_in = time.perf_counter()
+        self.event = threading.Event()
+        self.result = None
+
+    def finish(self, result):
+        self.result = result
+        self.event.set()
+
+
+class Batcher:
+    """Collects the newest frame of every camera and runs them through the models together."""
+    def __init__(self):
+        self.cv = threading.Condition()
+        self.pending = {}   # cam -> Job (newest only)
+        self.cams = {}      # cam -> CamState
+
+    def submit(self, job):
+        with self.cv:
+            old = self.pending.get(job.cam)
+            if old is not None:
+                STATE["dropped"] += 1
+                old.finish({"ready": True, "dropped": True, "dets": [], "w": 0, "h": 0})
+            self.pending[job.cam] = job
+            self.cv.notify()
+
+    def take(self):
+        with self.cv:
+            while not self.pending:
+                self.cv.wait()
+            jobs = sorted(self.pending.values(), key=lambda j: j.t_in)[:MAX_BATCH]
+            for j in jobs:
+                del self.pending[j.cam]
+            return jobs
+
+    def run_forever(self):
+        while True:
+            jobs = self.take()
+            try:
+                self.run(jobs)
+            except Exception as exc:  # never leave a request hanging
+                for j in jobs:
+                    if not j.event.is_set():
+                        j.finish({"ready": True, "error": str(exc), "dets": [], "w": 0, "h": 0})
+
+    def run(self, jobs):
+        t0 = time.perf_counter()
+        now = time.time()
+        if not STATE["ready"]:
+            for j in jobs:
+                j.finish({"ready": False, "error": STATE["error"], "device": DEVICE_NAME, "dets": [], "w": 0, "h": 0})
+            return
+        imgs, live = [], []
+        for j in jobs:
+            img = cv2.imdecode(np.frombuffer(j.jpeg, dtype=np.uint8), cv2.IMREAD_COLOR)
+            if img is None:
+                j.finish({"ready": True, "dets": [], "w": 0, "h": 0, "error": "bad image"})
+                continue
+            imgs.append(img)
+            live.append(j)
+        if not live:
+            return
+        t1 = time.perf_counter()
+        min_conf = min(j.conf for j in live)
+        pose_out = POSE_MODEL.predict(imgs, imgsz=IMGSZ, conf=min(min_conf, LOW_CONF), verbose=False, device=DEVICE, **PREC)
+        seg_idx = []
+        for k, j in enumerate(live):
+            cs = self.cams.setdefault(j.cam, CamState())
+            cs.last = now
+            if j.objects or (j.outline and cs.n % SEG_EVERY == 0):
+                seg_idx.append(k)
+            cs.n += 1
+        seg_out = {}
+        if seg_idx:
+            objects = any(live[k].objects for k in seg_idx)
+            res = SEG_MODEL.predict([imgs[k] for k in seg_idx], imgsz=IMGSZ, conf=min(min_conf, LOW_CONF),
+                                    classes=None if objects else [0], verbose=False, device=DEVICE, retina_masks=RETINA, **PREC)
+            seg_out = dict(zip(seg_idx, res))
+        t2 = time.perf_counter()
+        infer_ms = (t2 - t1) * 1000.0
+        decode_ms = (t1 - t0) * 1000.0
+        for k, j in enumerate(live):
+            tp = time.perf_counter()
+            H, W = imgs[k].shape[:2]
+            dets = build_dets(pose_out[k], seg_out.get(k), H, j.conf, j.objects, j.outline, self.cams[j.cam], now, imgs[k])
+            post_ms = (time.perf_counter() - tp) * 1000.0
+            j.finish({
+                "ready": True, "device": DEVICE_NAME, "cuda": STATE["cuda"], "w": W, "h": H,
+                "ms": round(infer_ms, 1), "seg": k in seg_out, "batch": len(live), "dets": dets,
+                "timing": {"queue": round((t0 - j.t_in) * 1000.0, 1), "decode": round(decode_ms, 1),
+                           "infer": round(infer_ms, 1), "post": round(post_ms, 1)},
+            })
+        STATE["frames"] += len(live)
+        a = 0.15
+        STATE["ms_ema"] = infer_ms if STATE["frames"] == len(live) else (1 - a) * STATE["ms_ema"] + a * infer_ms
+        STATE["batch_ema"] = (1 - a) * STATE["batch_ema"] + a * len(live)
+        for cam in [c for c, s in self.cams.items() if now - s.last > 60]:
+            del self.cams[cam]
+
+
+BATCHER = Batcher()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -395,7 +637,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         path = urlparse(self.path).path
         if path == "/health":
-            return self._send_json(200, STATE)
+            return self._send_json(200, dict(STATE, ms_ema=round(STATE["ms_ema"], 1), batch_ema=round(STATE["batch_ema"], 2)))
         return self._send_json(404, {"error": "not found"})
 
     def do_POST(self):
@@ -407,20 +649,27 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json(400, {"error": "invalid body size"})
         body = self.rfile.read(length)
         qs = parse_qs(parsed.query)
-        conf = max(0.12, min(0.85, float(qs.get("conf", ["0.25"])[0])))
-        show_objects = qs.get("objects", ["0"])[0] in ("1", "true")
-        want_outline = qs.get("outline", ["1"])[0] not in ("0", "false")
         try:
-            res = run_detect(body, conf=conf, show_objects=show_objects, want_outline=want_outline)
-            return self._send_json(200, res)
-        except Exception as exc:
-            return self._send_json(500, {"error": str(exc)})
+            conf = max(0.12, min(0.85, float(qs.get("conf", ["0.35"])[0])))
+        except ValueError:
+            conf = 0.35
+        job = Job(cam=qs.get("cam", ["?"])[0][:40], jpeg=body, conf=conf,
+                  objects=qs.get("objects", ["0"])[0] in ("1", "true"),
+                  outline=qs.get("outline", ["1"])[0] not in ("0", "false"))
+        if not STATE["ready"]:
+            return self._send_json(200, {"ready": False, "error": STATE["error"], "device": STATE["device"], "dets": [], "w": 0, "h": 0})
+        BATCHER.submit(job)
+        if not job.event.wait(10.0):
+            return self._send_json(200, {"ready": True, "error": "timeout", "dets": [], "w": 0, "h": 0})
+        return self._send_json(200, job.result)
 
 
 def main():
     threading.Thread(target=warmup_and_load, daemon=True).start()
+    threading.Thread(target=BATCHER.run_forever, daemon=True).start()
     srv = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
-    print(f"EYE GPU worker listening on http://127.0.0.1:{PORT}", flush=True)
+    srv.daemon_threads = True
+    print(f"EYE detection worker listening on http://127.0.0.1:{PORT}", flush=True)
     srv.serve_forever()
 
 

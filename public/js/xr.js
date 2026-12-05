@@ -51,6 +51,9 @@
       this.cameraAccess = !!(session.enabledFeatures && session.enabledFeatures.includes('camera-access'));
       this._initBlit();
       session.addEventListener('end', () => { this.session = null; this.onEnd && this.onEnd(); });
+      // ARCore re-based its map (tracking was lost and found again): our alignment to the shared map is void
+      // unless the browser tells us exactly how the frame moved.
+      this.ref.addEventListener('reset', (ev) => this._onReset(ev));
       session.requestAnimationFrame((t, f) => this._frame(t, f));
       return session;
     }
@@ -69,6 +72,41 @@
       const R = G.mat3Mul(cap.Rcx, G.mat3T(S));
       const q = G.mat3Vec(S, cap.Cx);
       return G.camFromRC(cap.K, R, [q[0] + b[0], q[1] + b[1], q[2] + b[2]]);
+    }
+
+    /** This device's position in its own level, metric frame (before alignment): [x, y, z]. */
+    localPos() {
+      const cap = this.lastCap; if (!cap) return null;
+      const q = G.mat3Vec(S, cap.Cx);
+      return [q[0], q[1], q[2] + this.floorOffset()];
+    }
+
+    /** The hub found a small drift: world' = R(dtheta) * world + (dx, dy). Blend it into the alignment. */
+    applyCorrection(dtheta, dx, dy) {
+      const a = this.align; if (!a) return false;
+      const c = Math.cos(dtheta), s = Math.sin(dtheta);
+      a.b = [c * a.b[0] - s * a.b[1] + dx, s * a.b[0] + c * a.b[1] + dy, a.b[2]];
+      a.theta += dtheta;
+      this.alignObs = [];           // older marker sightings were in the uncorrected frame
+      this.corrections = (this.corrections || 0) + 1;
+      return true;
+    }
+
+    _onReset(ev) {
+      const t = ev && ev.transform;
+      if (this.align && t && t.matrix) {
+        // new XR coordinates p' relate to old ones by p_old = M * p'. Keep world = A(p_old) valid: fold M's
+        // turn about the vertical axis and its shift into the alignment.
+        const m = t.matrix, yaw = Math.atan2(m[8], m[0]);
+        const o = G.mat3Vec(S, [m[12], m[13], m[14]]);
+        const a = this.align, c = Math.cos(a.theta), s = Math.sin(a.theta);
+        a.b = [a.b[0] + c * o[0] - s * o[1], a.b[1] + s * o[0] + c * o[1], a.b[2] + o[2]];
+        a.theta += yaw;
+      } else if (this.align && this.alignSource !== 'auto-origin') {
+        this.align = null; this.alignSource = null;     // unknown jump: re-align (marker / mutual sighting) rather than be wrong
+      }
+      this.alignObs = []; this.lastCam = null;
+      this.onReset && this.onReset(!!this.align);
     }
 
     /** Anchor this first AR phone as (0, 0) on the shared 3D map until a marker/manual/auto alignment overrides it. */

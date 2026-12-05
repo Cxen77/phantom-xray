@@ -4,124 +4,365 @@
 <meta charset="utf-8">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 16 16%22%3E%3Ccircle cx=%228%22 cy=%228%22 r=%226%22 fill=%22%23FFD400%22/%3E%3C/svg%3E">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>EYE · command dashboard</title>
+<title>EYE · dashboard</title>
+<script>document.documentElement.dataset.theme = localStorage.getItem('eye-theme') || (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');</script>
 <link rel="stylesheet" href="/css/eye.css">
 <style>
-  body { margin: 0; height: 100vh; display: grid; grid-template-rows: auto 1fr; overflow: hidden; }
-  header { display: flex; align-items: center; gap: 16px; padding: 10px 16px; border-bottom: 1px solid var(--line); background: var(--panel); }
-  header .grow { flex: 1; }
-  #conn { font: 600 12px ui-monospace, monospace; }
-  main { display: grid; grid-template-columns: 1fr 440px; min-height: 0; }
-  #mapWrap { position: relative; min-height: 0; }
+  html, body { margin: 0; height: 100%; }
+  body { display: grid; grid-template-columns: 248px 1fr; overflow: hidden; }
+  body.collapsed { grid-template-columns: 0 1fr; }
+  svg.i { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+
+  /* sidebar */
+  .sidebar { background: var(--sidebar); border-right: 1px solid var(--sidebar-border); display: flex; flex-direction: column; min-width: 0; overflow: hidden; }
+  body.collapsed .sidebar { border: 0; }
+  .brand { display: flex; align-items: center; gap: 10px; margin: 14px 12px 10px; padding: 8px; border-radius: 10px; }
+  .brand .mark { width: 34px; height: 34px; border-radius: 9px; background: #0b0e15; display: grid; place-items: center; flex: none; box-shadow: inset 0 0 0 1px #ffffff1a; }
+  .brand .mark i { width: 12px; height: 12px; border-radius: 50%; background: var(--yel); box-shadow: 0 0 10px var(--yel); }
+  .brand b { display: block; font: 700 15px var(--font-sans); letter-spacing: .5px; }
+  .brand small { display: block; font-size: 12px; color: var(--muted-foreground); }
+  nav { flex: 1; overflow-y: auto; padding: 0 12px; }
+  .navg { margin: 16px 0 6px; padding: 0 8px; font-size: 12px; color: var(--muted-foreground); font-weight: 500; }
+  .navi { display: flex; align-items: center; gap: 10px; height: 34px; padding: 0 10px; border-radius: 8px; font-size: 14px; font-weight: 500; color: var(--foreground);
+    text-decoration: none; cursor: pointer; border: 0; background: none; width: 100%; text-align: left; }
+  .navi:hover { background: var(--muted-bg); }
+  .navi.on { background: var(--accent); color: var(--accent-foreground); }
+  .navi .cnt { margin-left: auto; font: 500 12px var(--font-mono); color: var(--muted-foreground); }
+  .navi.on .cnt { color: inherit; }
+  .navi .ext { margin-left: auto; width: 13px; height: 13px; opacity: .5; }
+  .sidefoot { border-top: 1px solid var(--sidebar-border); padding: 12px 20px; display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--muted-foreground); }
+  .sidefoot .dotc { width: 8px; height: 8px; border-radius: 50%; background: var(--muted-foreground); flex: none; }
+  .sidefoot.live .dotc { background: var(--success); box-shadow: 0 0 0 3px color-mix(in oklab, var(--success) 25%, transparent); }
+
+  /* main column */
+  .main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+  .topbar { display: flex; align-items: center; gap: 10px; height: 56px; padding: 0 20px 0 14px; border-bottom: 1px solid var(--border); background: var(--background); flex: none; }
+  .topbar .crumb { font-size: 14px; font-weight: 500; padding-left: 12px; border-left: 1px solid var(--border); }
+  .scroll { flex: 1; overflow-y: auto; }
+  .page { display: none; padding: 26px 28px 40px; max-width: 1480px; }
+  .page.on { display: block; }
+  .ph { display: flex; align-items: flex-end; gap: 16px; margin-bottom: 22px; flex-wrap: wrap; }
+  .ph h1 { margin: 0; font: 600 25px var(--font-sans); letter-spacing: -.01em; }
+  .ph p { margin: 6px 0 0; color: var(--muted-foreground); font-size: 14px; }
+  .ph .acts { margin-left: auto; display: flex; gap: 8px; flex-wrap: wrap; }
+
+  /* KPI tiles */
+  .kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; margin-bottom: 16px; }
+  .kpi .card-b { padding-top: 10px; }
+  .kv { font: 600 30px var(--font-mono); letter-spacing: -.02em; line-height: 1.1; display: flex; align-items: baseline; gap: 8px; }
+  .kv small { font: 500 13px var(--font-sans); color: var(--muted-foreground); letter-spacing: 0; }
+  .ks { margin-top: 6px; font-size: 12.5px; color: var(--muted-foreground); display: flex; gap: 8px; align-items: center; flex-wrap: wrap; min-height: 21px; }
+  .spark { display: block; width: 100%; height: 44px; margin-top: 12px; }
+
+  /* overview grid */
+  .ov { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 16px; align-items: start; }
+  .col { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+  .mapcard .card-h { flex-wrap: wrap; padding-bottom: 12px; }
+  #mapWrap { position: relative; height: max(380px, min(calc(100vh - 470px), 640px)); margin: 0 12px; border-radius: 12px; overflow: hidden; border: 1px solid var(--border); }
   #map { width: 100%; height: 100%; display: block; cursor: crosshair; }
-  #legend { position: absolute; left: 12px; bottom: 12px; font: 12px ui-monospace, monospace; background: #000a; padding: 8px 10px; border-radius: 8px; line-height: 1.6; }
-  #legend i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; vertical-align: -1px; }
-  #mapTools { position: absolute; left: 12px; top: 12px; display: flex; gap: 6px; flex-wrap: wrap; }
-  aside { border-left: 1px solid var(--line); background: var(--panel); overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 14px; }
-  h3 { margin: 0 0 6px; font-size: 12px; letter-spacing: 1.5px; text-transform: uppercase; color: var(--muted); }
-  .join { display: flex; gap: 10px; align-items: center; }
-  #qr { width: 112px; height: 112px; background: #fff; border-radius: 8px; padding: 6px; flex: none; }
+  body.walling #map { cursor: cell; }
+  #empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; pointer-events: none; padding: 20px; }
+  #empty .card { max-width: 380px; padding: 22px 24px; text-align: center; box-shadow: var(--surface-shadow-raised); }
+  #empty h4 { margin: 10px 0 6px; font: 600 16px var(--font-sans); }
+  .legend { display: flex; gap: 16px; flex-wrap: wrap; padding: 12px 18px 16px; font-size: 12.5px; color: var(--muted-foreground); }
+  .legend span { display: inline-flex; align-items: center; gap: 7px; }
+  .legend i { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+  .legend i.ring { background: transparent; border: 1.5px dashed var(--person-ring); }
+
+  /* join */
+  .join { display: flex; gap: 14px; align-items: center; }
+  #qr { width: 116px; height: 116px; background: #fff; border-radius: 12px; padding: 7px; flex: none; border: 1px solid var(--border); }
   #qr img { width: 100%; height: 100%; image-rendering: pixelated; }
-  #joinUrl { font: 600 13px ui-monospace, monospace; word-break: break-all; color: var(--yel); }
-  .cam { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: #0d0f13; }
-  .cam .head { display: flex; justify-content: space-between; align-items: center; padding: 6px 8px; font-size: 13px; gap: 6px; }
-  .cam .head b { font-family: ui-monospace, monospace; }
-  .cam .vwrap { position: relative; background: #000; display: none; }
+  #joinUrl { font: 600 13px var(--font-mono); word-break: break-all; color: var(--primary); margin: 2px 0 8px; }
+  .facts { margin-top: 14px; display: flex; flex-direction: column; gap: 8px; font-size: 13px; }
+  .facts > div { display: flex; gap: 10px; align-items: flex-start; line-height: 1.45; }
+  .facts .k { width: 74px; flex: none; color: var(--muted-foreground); }
+
+  /* people list */
+  .people { display: flex; flex-direction: column; }
+  .prow { display: grid; grid-template-columns: 12px auto 1fr auto; align-items: center; gap: 10px; padding: 9px 0; border-top: 1px solid var(--border); font-size: 13px; }
+  .prow:first-child { border-top: 0; }
+  .prow .pd { width: 10px; height: 10px; border-radius: 50%; background: var(--person); box-shadow: 0 0 0 1.5px var(--person-ring); }
+  .prow .pd.coast { background: transparent; border: 1.5px dashed var(--person-ring); box-shadow: none; }
+  .prow b { font: 600 13px var(--font-mono); }
+  .prow .pv { color: var(--muted-foreground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .prow .pp { font: 12px var(--font-mono); color: var(--muted-foreground); }
+  .emptyline { font-size: 13px; color: var(--muted-foreground); padding: 6px 0 2px; }
+
+  /* cameras */
+  .camgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 16px; }
+  .cam .card-h { padding-bottom: 12px; flex-wrap: wrap; }
+  .cam .nm { font: 600 14px var(--font-mono); }
+  .cam .tags { display: flex; gap: 6px; flex-wrap: wrap; }
+  .cam .vwrap { position: relative; background: #000; display: none; margin: 0 12px; border-radius: 10px; overflow: hidden; }
   .cam video { width: 100%; display: block; background: #000; aspect-ratio: 16/9; object-fit: contain; }
   .cam canvas.ov { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
-  .cam .meta { font: 11px ui-monospace, monospace; color: var(--muted); padding: 0 8px 6px; }
-  .tag { font: 700 10px ui-monospace, monospace; padding: 2px 6px; border-radius: 4px; background: #333; }
-  .tag.ok { background: #1f6f3a; } .tag.warn { background: #7a5a00; } .tag.sim { background: #3d2f6e; }
-  table { width: 100%; border-collapse: collapse; font-size: 13px; }
-  td { padding: 3px 2px; } td input { width: 64px; padding: 4px; }
-  .row { display: flex; gap: 6px; flex-wrap: wrap; }
-  #tracks div { font: 12px ui-monospace, monospace; padding: 2px 0; }
+  .cam .meta { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 16px; padding: 14px 18px 18px; font-size: 12.5px; }
+  .cam .meta div span { display: block; color: var(--muted-foreground); font-size: 12px; margin-bottom: 2px; }
+  .cam .meta div b { font: 500 13px var(--font-mono); }
+  .cam .hint { grid-column: 1 / -1; color: var(--warning); font-size: 12.5px; line-height: 1.45; }
+
+  /* calibration + tables */
+  .two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: start; }
+  .steps { margin: 0 0 14px; padding-left: 20px; color: var(--muted-foreground); font-size: 13.5px; line-height: 1.55; }
+  .steps b { color: var(--foreground); }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .field { display: flex; flex-direction: column; gap: 5px; font-size: 12.5px; font-weight: 500; color: var(--muted-foreground); }
+  table.t { width: 100%; border-collapse: collapse; font-size: 13px; }
+  table.t th { text-align: left; font-weight: 500; font-size: 12px; color: var(--muted-foreground); padding: 0 6px 8px 0; }
+  table.t td { padding: 4px 6px 4px 0; }
+  table.t input, table.t select { width: 100%; min-width: 0; height: 30px; padding: 0 7px; }
+  #acStatus { font: 12.5px var(--font-mono); line-height: 1.7; margin-top: 12px; }
+  .note { font-size: 13px; color: var(--muted-foreground); line-height: 1.55; margin: 0 0 12px; }
+
+  /* latency */
+  .lat { width: 100%; border-collapse: collapse; font-size: 13px; }
+  .lat th { text-align: right; font-weight: 500; font-size: 12px; color: var(--muted-foreground); padding: 0 0 8px 12px; }
+  .lat th:first-child { text-align: left; padding-left: 0; }
+  .lat td { padding: 8px 0 8px 12px; border-top: 1px solid var(--border); text-align: right; font-family: var(--font-mono); white-space: nowrap; }
+  .lat td:first-child { text-align: left; padding-left: 0; font-family: var(--font-sans); white-space: normal; }
+  .lat td.bar { width: 34%; }
+  .meter { position: relative; height: 8px; border-radius: 999px; background: var(--accent); }
+  .meter i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 999px; background: var(--primary); }
+  .meter u { position: absolute; top: -3px; bottom: -3px; width: 2px; border-radius: 2px; background: var(--foreground); opacity: .55; }
+  .lat tr.over td { color: var(--warning); }
+  .lat tr.over .meter i { background: var(--warning); }
+  .chartwrap { position: relative; }
+  #latChart { display: block; width: 100%; height: 180px; }
+  .tip { position: absolute; pointer-events: none; background: var(--popover); border: 1px solid var(--border); box-shadow: var(--surface-shadow-raised);
+    border-radius: 8px; padding: 6px 9px; font-size: 12px; white-space: nowrap; display: none; transform: translate(-50%, -100%); z-index: 3; }
+  .tip b { font-family: var(--font-mono); }
+
+  @media (max-width: 1200px) { .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } .ov { grid-template-columns: 1fr; } }
+  @media (max-width: 900px) {
+    body, body.collapsed { grid-template-columns: minmax(0, 1fr); }
+    .main { grid-column: 1; }
+    .sidebar { position: fixed; z-index: 30; left: 0; top: 0; bottom: 0; width: 248px; transform: translateX(-100%); transition: transform .2s; }
+    body.navopen .sidebar { transform: none; box-shadow: var(--surface-shadow-raised); }
+    .two { grid-template-columns: 1fr; } .page { padding: 20px 16px 32px; }
+    .navscrim { display: block; position: fixed; inset: 0; z-index: 29; background: #0006; opacity: 0; pointer-events: none; transition: opacity .2s; }
+    body.navopen .navscrim { opacity: 1; pointer-events: auto; }
+  }
+  @media (max-width: 640px) {
+    .topbar { padding: 0 10px; gap: 6px; } .topbar .lbl, .topbar .crumb { display: none; }
+    .kpis { gap: 10px; } .kv { font-size: 24px; } .card-h { padding: 14px 14px 0; } .card-b { padding: 12px 14px 14px; }
+    #mapWrap { margin: 0 8px; height: 58vh; min-height: 300px; } .camgrid { grid-template-columns: 1fr; }
+    .join { flex-direction: column; align-items: flex-start; }
+  }
+  .navscrim { display: none; }
 </style>
 </head>
 <body>
-<header>
-  <div class="logo">EYE<span>·</span></div>
-  <div class="muted small">multi-camera shared map · x-ray occlusion overlay</div>
-  <span class="tag" id="ver" style="background:#222">v…</span>
-  <span class="tag" id="modeTag" style="background:#1f6f3a">LIVE · real cameras only</span>
-  <div class="grow"></div>
-  <a class="btn" href="/markers" target="_blank">Print markers</a>
-  <button class="btn" id="simBtn" title="Virtual test cameras (HELMET, CORNER, DRONE)">Simulation: OFF</button>
-  <a class="btn" href="/sim" target="_blank" id="simLink" style="display:none">Open simulator</a>
-  <button class="btn" id="resetLayout" title="Remove all walls, markers and floor points from the live map">Clear map</button>
-  <span id="conn">○ offline</span>
-</header>
-<main>
-  <div id="mapWrap">
-    <canvas id="map"></canvas>
-    <div id="mapTools">
-      <button class="btn" id="tWall">Draw walls</button>
-      <button class="btn" id="tClearWalls">Clear walls</button>
-      <button class="btn on" id="tLines">Sight lines</button>
-      <button class="btn on" id="tTrails">Trails</button>
-    </div>
-    <div id="empty" style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;pointer-events:none">
-      <div style="text-align:center;background:#000a;padding:22px 28px;border-radius:14px;border:1px solid var(--line);max-width:420px">
-        <div class="logo" style="font-size:22px">EYE<span>·</span></div>
-        <div style="margin-top:8px;font-size:15px">Waiting for real cameras…</div>
-        <div class="muted small" style="margin-top:6px">Scan the QR code on the right with a phone and tap <b>Start camera</b>. Each phone appears here as a camera on the map.</div>
-      </div>
-    </div>
-    <div id="legend">
-      <div><i style="background:var(--cyan)"></i>camera &amp; field of view</div>
-      <div><i style="background:var(--yel)"></i>tracked object (fused)</div>
-      <div><i style="background:#fff"></i>floor point / tracking marker (#id)</div>
-      <div class="muted">cyan line = camera that currently sees the object</div>
-    </div>
-  </div>
-  <aside>
-    <section>
-      <h3>Add a camera — share this link</h3>
-      <div class="join">
-        <div id="qr"></div>
-        <div>
-          <div class="small muted" id="joinKind">…</div>
-          <div id="joinUrl">…</div>
-          <div class="row" style="margin-top:8px"><button class="btn" id="copy">Copy link</button><button class="btn" id="joinSwap" style="display:none"></button></div>
-          <div class="muted small" id="joinHint" style="margin-top:6px"></div>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-map" viewBox="0 0 24 24"><path d="M9 4 3 6v14l6-2 6 2 6-2V4l-6 2-6-2Z"/><path d="M9 4v14M15 6v14"/></symbol>
+  <symbol id="i-cam" viewBox="0 0 24 24"><path d="M3 8a2 2 0 0 1 2-2h2l2-2h6l2 2h2a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/><circle cx="12" cy="12.5" r="3.5"/></symbol>
+  <symbol id="i-users" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><path d="M16 4.6a3.5 3.5 0 0 1 0 6.8M18.5 20a6.5 6.5 0 0 0-3-5.5"/></symbol>
+  <symbol id="i-target" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></symbol>
+  <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></symbol>
+  <symbol id="i-pulse" viewBox="0 0 24 24"><path d="M3 12h4l3-7 4 14 3-7h4"/></symbol>
+  <symbol id="i-chip" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></symbol>
+  <symbol id="i-qr" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3M21 14v.01M14 21h3M21 18v3h-1"/></symbol>
+  <symbol id="i-flask" viewBox="0 0 24 24"><path d="M9 3h6M10 3v6L4.5 18.5A1.6 1.6 0 0 0 5.9 21h12.2a1.6 1.6 0 0 0 1.4-2.5L14 9V3"/><path d="M7 15h10"/></symbol>
+  <symbol id="i-print" viewBox="0 0 24 24"><path d="M6 9V3h12v6"/><rect x="3" y="9" width="18" height="8" rx="2"/><path d="M6 14h12v7H6z"/></symbol>
+  <symbol id="i-ext" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></symbol>
+  <symbol id="i-panel" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5Z"/></symbol>
+  <symbol id="i-rec" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></symbol>
+  <symbol id="i-pen" viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16Z"/><path d="m13.5 6.5 4 4"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4.5v15l12-7.5Z"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 3 2 20h20Z"/><path d="M12 10v4M12 17v.01"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4.5 4.5L19 7"/></symbol>
+</svg>
+
+<div class="navscrim" id="navScrim"></div>
+<aside class="sidebar">
+  <div class="brand"><div class="mark"><i></i></div><div><b>EYE</b><small id="modeSub">Live · real cameras</small></div></div>
+  <nav>
+    <button class="navi on" data-view="overview"><svg class="i"><use href="#i-grid"/></svg>Overview</button>
+    <div class="navg">Monitor</div>
+    <button class="navi" data-view="cameras"><svg class="i"><use href="#i-cam"/></svg>Cameras<span class="cnt" id="navCams">0</span></button>
+    <button class="navi" data-view="overview" data-focus="peopleCard"><svg class="i"><use href="#i-users"/></svg>People<span class="cnt" id="navPeople">0</span></button>
+    <button class="navi" data-view="latency"><svg class="i"><use href="#i-pulse"/></svg>Latency</button>
+    <div class="navg">Setup</div>
+    <button class="navi" data-view="overview" data-focus="joinCard"><svg class="i"><use href="#i-qr"/></svg>Add a camera</button>
+    <button class="navi" data-view="calibration"><svg class="i"><use href="#i-target"/></svg>Calibration</button>
+    <div class="navg">Tools</div>
+    <a class="navi" href="/sim" target="_blank" id="simLink"><svg class="i"><use href="#i-flask"/></svg>Simulator<svg class="i ext"><use href="#i-ext"/></svg></a>
+    <a class="navi" href="/markers" target="_blank"><svg class="i"><use href="#i-print"/></svg>Print markers<svg class="i ext"><use href="#i-ext"/></svg></a>
+  </nav>
+  <div class="sidefoot" id="connBox"><span class="dotc"></span><span id="conn">offline</span><span class="grow"></span><span class="mono" id="ver">v…</span></div>
+</aside>
+
+<div class="main">
+  <header class="topbar">
+    <button class="btn btn-ghost btn-icon" id="navToggle" title="Toggle sidebar"><svg class="i"><use href="#i-panel"/></svg></button>
+    <span class="crumb" id="crumb">Overview</span>
+    <span class="badge dot ok" id="modeTag">Live</span>
+    <span class="grow"></span>
+    <button class="btn btn-sm" id="simBtn" title="Allow virtual test cameras (HELMET, CORNER, DRONE)"><svg class="i"><use href="#i-flask"/></svg><span class="lbl">Simulation off</span></button>
+    <button class="btn btn-sm btn-ghost btn-danger" id="resetLayout" title="Remove all walls, markers and floor points from the live map"><svg class="i"><use href="#i-trash"/></svg><span class="lbl">Clear map</span></button>
+    <button class="btn btn-ghost btn-icon" id="themeBtn" title="Light / dark"><svg class="i"><use href="#i-sun"/></svg></button>
+  </header>
+
+  <div class="scroll" id="scroll">
+    <!-- ======================================================= OVERVIEW -->
+    <section class="page on" id="page-overview">
+      <div class="ph">
+        <div><h1>Live map</h1><p id="summary">Connecting to the hub…</p></div>
+        <div class="acts">
+          <button class="btn" id="recBtn"><svg class="i" style="color:var(--destructive)"><use href="#i-rec"/></svg><span>Record session</span></button>
+          <button class="btn btn-primary" id="addCamBtn"><svg class="i"><use href="#i-plus"/></svg>Add camera</button>
         </div>
       </div>
-      <div class="small" id="ngrokBox" style="margin-top:8px;line-height:1.5"></div>
-    </section>
-    <section>
-      <h3>Auto-calibrate (no markers, no tape)</h3>
-      <div class="muted small" style="margin-bottom:8px">1. Put the phones where they will stay, and keep them still. 2. Pick the <b>origin</b> camera: the world's (0,0) is on the floor under it, x points where it looks. 3. Press Start, then <b>one person</b> walks slowly through every camera's view (overlapping views link cameras), ~30–60 s. 4. Press Apply when cameras show “solved”.</div>
-      <div class="row" style="align-items:center">
-        <label class="small">Origin <select id="acOrigin"></select></label>
-        <label class="small">Walker height <input id="acH" type="number" step="0.01" value="1.70" style="width:64px"> m</label>
-      </div>
-      <div class="row" style="margin-top:8px"><button class="btn on" id="acStart">Start</button><button class="btn" id="acApply" disabled>Apply</button><button class="btn" id="acStop">Stop</button></div>
-      <div id="acStatus" class="small" style="margin-top:8px;font-family:ui-monospace,monospace;line-height:1.6"></div>
-    </section>
-    <section>
-      <h3>Floor calibration points (metres)</h3>
-      <div class="muted small" style="margin-bottom:6px">Optional (auto-calibrate needs none). Tape marks on the floor at these coordinates; each camera must see 4+ of them. Empty until you add some.</div>
-      <table id="ptTable"></table>
-      <div class="row" style="margin-top:6px"><button class="btn" id="ptAdd">+ point</button><button class="btn on" id="ptSave">Save layout</button><button class="btn" id="ptSq">Reset to 2×2 m square</button></div>
-    </section>
-    <section>
-      <h3>Tracking markers (phone 6-DoF position)</h3>
-      <div class="muted small" style="margin-bottom:6px">Print them (<a href="/markers" target="_blank" style="color:var(--yel)">Print markers</a>, 100% scale), measure the <b>black square</b> side and stick each where listed. <b>wall</b>: centre at height z, facing direction yaw (0° = +x, 90° = +y). <b>floor</b>: flat, top edge pointing yaw+90°.</div>
-      <table id="mkTable"></table>
-      <div class="row" style="margin-top:6px"><button class="btn" id="mkAdd">+ marker</button><button class="btn on" id="mkSave">Save layout</button></div>
-    </section>
-    <section>
-      <h3>Tracks</h3>
-      <div id="tracks" class="muted small">none</div>
-    </section>
-    <section>
-      <h3>Cameras</h3>
-      <div id="cams" style="display:flex;flex-direction:column;gap:10px"></div>
-    </section>
-  </aside>
-</main>
 
-<script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.min.js"></script>
+      <div class="kpis">
+        <div class="card kpi"><div class="card-h"><h3 class="card-t"><svg><use href="#i-cam"/></svg>Cameras</h3></div>
+          <div class="card-b"><div class="kv" id="kCams">0</div><div class="ks" id="kCamsSub">none connected</div></div></div>
+        <div class="card kpi"><div class="card-h"><h3 class="card-t"><svg><use href="#i-users"/></svg>People tracked</h3></div>
+          <div class="card-b"><div class="kv" id="kPeople">0</div><div class="ks" id="kPeopleSub">nobody in view</div></div></div>
+        <div class="card kpi"><div class="card-h"><h3 class="card-t"><svg><use href="#i-pulse"/></svg>End-to-end delay</h3></div>
+          <div class="card-b"><div class="kv" id="kE2e">—</div><div class="ks" id="kE2eSub">capture → other phone, 95th percentile</div></div></div>
+        <div class="card kpi"><div class="card-h"><h3 class="card-t"><svg><use href="#i-chip"/></svg>Detector</h3></div>
+          <div class="card-b"><div class="kv" id="kDet">—</div><div class="ks" id="kDetSub">…</div></div></div>
+      </div>
+
+      <div class="ov">
+        <div class="card mapcard">
+          <div class="card-h">
+            <h3 class="card-t"><svg><use href="#i-map"/></svg>Shared map</h3>
+            <span class="grow"></span>
+            <div class="seg" id="mapTools">
+              <button class="on" id="tLines">Sight lines</button>
+              <button class="on" id="tTrails">Trails</button>
+              <button id="tWall"><svg class="i" style="width:13px;height:13px;vertical-align:-2px"><use href="#i-pen"/></svg> Draw walls</button>
+            </div>
+            <button class="btn btn-sm btn-ghost" id="tClearWalls">Clear walls</button>
+          </div>
+          <div id="mapWrap">
+            <canvas id="map"></canvas>
+            <div id="empty">
+              <div class="card">
+                <span class="badge info">Waiting for cameras</span>
+                <h4>No cameras connected yet</h4>
+                <div class="note" style="margin:0">Scan the QR code with a phone on the same Wi-Fi and tap <b>Start camera</b>. Each phone appears here with what it can see.</div>
+              </div>
+            </div>
+          </div>
+          <div class="legend">
+            <span><i style="background:var(--cam)"></i>Camera and its view</span>
+            <span><i style="background:var(--person);box-shadow:0 0 0 1.5px var(--person-ring)"></i>Person (fused)</span>
+            <span><i class="ring"></i>Last seen</span>
+            <span><i style="background:var(--map-ink)"></i>Floor point / marker</span>
+            <span class="muted">dashed line: the camera that sees the person now · 1 m grid</span>
+          </div>
+        </div>
+
+        <div class="col">
+          <div class="card" id="joinCard">
+            <div class="card-h"><h3 class="card-t"><svg><use href="#i-qr"/></svg>Add a camera</h3></div>
+            <div class="card-b">
+              <div class="join">
+                <div id="qr"></div>
+                <div style="min-width:0">
+                  <div class="small muted" id="joinKind">…</div>
+                  <div id="joinUrl">…</div>
+                  <div class="row"><button class="btn btn-sm" id="copy"><svg class="i"><use href="#i-copy"/></svg>Copy link</button><button class="btn btn-sm btn-ghost" id="joinSwap" style="display:none"></button></div>
+                </div>
+              </div>
+              <div class="note" id="joinHint" style="margin:12px 0 0"></div>
+              <div class="facts" id="ngrokBox"></div>
+            </div>
+          </div>
+          <div class="card" id="peopleCard">
+            <div class="card-h"><h3 class="card-t"><svg><use href="#i-users"/></svg>People</h3><span class="grow"></span><span class="badge" id="peopleBadge">0</span></div>
+            <div class="card-b" style="padding-top:6px"><div class="people" id="tracks"><div class="emptyline">Nobody tracked right now.</div></div></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ======================================================= CAMERAS -->
+    <section class="page" id="page-cameras">
+      <div class="ph"><div><h1>Cameras</h1><p>Every connected phone or camera, where it is on the map and what it detects. Press <b>View</b> for its live video.</p></div></div>
+      <div class="camgrid" id="cams"></div>
+    </section>
+
+    <!-- ======================================================= CALIBRATION -->
+    <section class="page" id="page-calibration">
+      <div class="ph"><div><h1>Calibration</h1><p>Give every camera its position and direction on the shared map.</p></div></div>
+      <div class="two">
+        <div class="card">
+          <div class="card-h"><h3 class="card-t"><svg><use href="#i-users"/></svg>Auto-calibrate — no markers, no tape</h3></div>
+          <div class="card-b">
+            <ol class="steps">
+              <li>Put the phones where they will stay, and keep them <b>still</b>.</li>
+              <li>Pick the <b>origin</b> camera: the map's (0, 0) is on the floor under it, x points where it looks.</li>
+              <li>Press <b>Start</b>; <b>one person</b> walks slowly through every camera's view for 30–60 s. Cameras link through overlapping views.</li>
+              <li>Press <b>Apply</b> when cameras show “solved”.</li>
+            </ol>
+            <div class="row" style="align-items:flex-end">
+              <label class="field">Origin camera <select id="acOrigin" style="min-width:160px"></select></label>
+              <label class="field">Walker height (m) <input id="acH" type="number" step="0.01" value="1.70" style="width:90px"></label>
+            </div>
+            <div class="row" style="margin-top:14px"><button class="btn btn-primary" id="acStart"><svg class="i"><use href="#i-play"/></svg>Start</button><button class="btn" id="acApply" disabled><svg class="i"><use href="#i-check"/></svg>Apply</button><button class="btn btn-ghost" id="acStop">Stop</button></div>
+            <div id="acStatus"></div>
+          </div>
+        </div>
+        <div class="col">
+          <div class="card">
+            <div class="card-h"><h3 class="card-t"><svg><use href="#i-target"/></svg>Floor points</h3></div>
+            <div class="card-b">
+              <p class="note">Optional. Tape marks on the floor at these coordinates (metres); each camera must see 4 or more of them.</p>
+              <table class="t" id="ptTable"></table>
+              <div class="row" style="margin-top:12px"><button class="btn btn-sm" id="ptAdd"><svg class="i"><use href="#i-plus"/></svg>Point</button><button class="btn btn-sm" id="ptSq">Add 2×2 m square</button><span class="grow"></span><button class="btn btn-sm btn-primary" id="ptSave">Save layout</button></div>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-h"><h3 class="card-t"><svg><use href="#i-print"/></svg>Tracking markers</h3></div>
+            <div class="card-b">
+              <p class="note"><a href="/markers" target="_blank" style="color:var(--primary)">Print them</a> at 100% scale, measure the <b>black square</b> and stick each where listed. <b>wall</b>: centre at height z, facing yaw (0° = +x, 90° = +y). <b>floor</b>: flat, top edge pointing yaw + 90°.</p>
+              <table class="t" id="mkTable"></table>
+              <div class="row" style="margin-top:12px"><button class="btn btn-sm" id="mkAdd"><svg class="i"><use href="#i-plus"/></svg>Marker</button><span class="grow"></span><button class="btn btn-sm btn-primary" id="mkSave">Save layout</button></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ======================================================= LATENCY -->
+    <section class="page" id="page-latency">
+      <div class="ph"><div><h1>Latency</h1><p>Where the time goes between a camera capturing a frame and another phone drawing the person. Last 400 samples.</p></div>
+        <div class="acts"><button class="btn" id="latReset">Reset stats</button></div></div>
+      <div class="card" style="margin-bottom:16px">
+        <div class="card-h"><h3 class="card-t"><svg><use href="#i-pulse"/></svg>End-to-end delay, last 2 minutes</h3><span class="grow"></span><span class="badge" id="latBadge">target ≤ 150 ms</span></div>
+        <div class="card-b"><div class="chartwrap"><svg id="latChart" role="img" aria-label="End-to-end delay over the last 2 minutes"></svg><div class="tip" id="latTip"></div></div>
+          <div class="small muted" style="margin-top:8px">Each bar is one second: the 95th percentile of capture → shown on another phone (or capture → hub when only one phone is connected). Dashed line: 150 ms target.</div></div>
+      </div>
+      <div class="two">
+        <div class="card">
+          <div class="card-h"><h3 class="card-t"><svg><use href="#i-chip"/></svg>Per stage (ms)</h3></div>
+          <div class="card-b"><table class="lat" id="lat"></table>
+            <div class="small muted" style="margin-top:10px">Bar = median, tick = 95th percentile.</div></div>
+        </div>
+        <div class="card">
+          <div class="card-h"><h3 class="card-t"><svg><use href="#i-rec"/></svg>Session recording</h3></div>
+          <div class="card-b">
+            <p class="note">Saves everything the cameras send — frames included — to <code>data/sessions/</code>. Replay it later with no phones: <code>node scripts/replay.js data/sessions/&lt;time&gt;</code></p>
+            <div class="row"><button class="btn" id="recBtn2"><svg class="i" style="color:var(--destructive)"><use href="#i-rec"/></svg><span>Record session</span></button></div>
+            <div class="note" id="recInfo" style="margin:12px 0 0"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+</div>
+
+<script src="/js/vendor/qrcode.min.js"></script>
 <script src="/js/eye-client.js"></script>
 <script>
 'use strict';
@@ -130,13 +371,51 @@ const client = new EyeClient({ role: 'viewer', id: eyeStableId('dash') + '-' + M
 let layout = null, simLayout = null, editPts = null, editMk = [], world = { tracks: [], cams: [] };
 const trails = new Map();
 const opt = { lines: true, trails: true, wall: false };
+const latHist = [];   // end-to-end p95, one point per second: {t, v}
+const esc = (s) => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const icon = (n, style = '') => `<svg class="i" style="${style}"><use href="#i-${n}"/></svg>`;
 
-client.on('open', () => $('conn').textContent = '● connected');
+// ---------------------------------------------------------------- navigation, theme
+const TITLES = { overview: 'Overview', cameras: 'Cameras', calibration: 'Calibration', latency: 'Latency' };
+function show(view, focus) {
+  if (!TITLES[view]) view = 'overview';
+  document.querySelectorAll('.page').forEach(p => p.classList.toggle('on', p.id === 'page-' + view));
+  document.querySelectorAll('.navi[data-view]').forEach(n => n.classList.toggle('on', n.dataset.view === view && (n.dataset.focus || '') === (focus || '')));
+  $('crumb').textContent = TITLES[view];
+  document.body.classList.remove('navopen');
+  if (focus) { const el = $(focus); if (el) { el.scrollIntoView({ behavior: 'smooth', block: 'center' }); el.animate([{ boxShadow: '0 0 0 3px var(--ring)' }, { boxShadow: 'var(--surface-shadow)' }], { duration: 1400 }); } }
+  else $('scroll').scrollTop = 0;
+  if (location.hash.slice(1) !== view) history.replaceState(null, '', '#' + view);
+  if (view === 'latency') drawLatChart();
+}
+document.querySelectorAll('.navi[data-view]').forEach(n => n.onclick = () => show(n.dataset.view, n.dataset.focus));
+$('addCamBtn').onclick = () => show('overview', 'joinCard');
+$('navScrim').onclick = () => document.body.classList.remove('navopen');
+$('navToggle').onclick = () => document.body.classList.toggle(matchMedia('(max-width: 900px)').matches ? 'navopen' : 'collapsed');
+
+let C = {};  // map colours, read from the CSS theme
+function readColors() { const s = getComputedStyle(document.documentElement); for (const k of ['map-bg', 'map-grid', 'map-axis', 'map-label', 'map-faint', 'map-wall', 'map-ink', 'sim-wall', 'cam', 'person', 'person-ring', 'muted-foreground', 'primary', 'accent', 'warning', 'border', 'foreground']) C[k] = s.getPropertyValue('--' + k).trim(); }
+function setTheme(t) { document.documentElement.dataset.theme = t; localStorage.setItem('eye-theme', t); $('themeBtn').innerHTML = icon(t === 'dark' ? 'sun' : 'moon'); readColors(); drawLatChart(); }
+$('themeBtn').onclick = () => setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
+setTheme(document.documentElement.dataset.theme || 'dark');
+const rgba = (hex, a) => { const h = hex.replace('#', ''); const n = parseInt(h.length === 3 ? h.split('').map(c => c + c).join('') : h, 16); return `rgba(${n >> 16 & 255},${n >> 8 & 255},${n & 255},${a})`; };
+
+// ---------------------------------------------------------------- hub connection
+client.on('open', () => { $('conn').textContent = 'Connected'; $('connBox').classList.add('live'); });
+let denied = false;
+client.on('close', () => { $('conn').textContent = denied ? 'Join token needed' : 'Reconnecting…'; $('connBox').classList.remove('live'); });
+client.on('denied', () => { denied = true; client.stopped = true; $('summary').textContent = 'This dashboard needs the join token: open it on the hub computer, or add ?k=<token> to the address.'; });
 let simOn = false;
-client.on('config', (c) => { simOn = !!c.sim; $('modeTag').textContent = simOn ? 'SIMULATION ON — virtual cameras allowed' : 'LIVE · real cameras only'; $('modeTag').style.background = simOn ? '#7a2a2a' : '#1f6f3a'; $('simBtn').textContent = 'Simulation: ' + (simOn ? 'ON' : 'OFF'); $('simBtn').classList.toggle('on', simOn); $('simLink').style.display = simOn ? '' : 'none'; });
+client.on('config', (c) => {
+  simOn = !!c.sim;
+  $('modeTag').textContent = simOn ? 'Simulation' : 'Live';
+  $('modeTag').className = 'badge dot ' + (simOn ? 'sim' : 'ok');
+  $('modeSub').textContent = simOn ? 'Simulation · virtual cameras allowed' : 'Live · real cameras';
+  $('simBtn').innerHTML = icon('flask') + `<span class="lbl">${simOn ? 'Simulation on' : 'Simulation off'}</span>`;
+  $('simBtn').classList.toggle('on', simOn);
+});
 $('simBtn').onclick = () => client.send({ type: 'sim', enabled: !simOn });
 $('resetLayout').onclick = () => { if (confirm('Clear the live map: remove all walls, markers and floor points?')) client.send({ type: 'reset-layout' }); };
-client.on('close', () => $('conn').textContent = '○ reconnecting…');
 client.on('sim-layout', (m) => { simLayout = m.layout; });
 client.on('layout', (L) => { layout = L; editPts = L.points.map(p => ({ ...p })); editMk = (L.markers || []).map(m => ({ ...m })); renderPts(); renderMk(); });
 client.on('world', (w) => {
@@ -145,40 +424,140 @@ client.on('world', (w) => {
   for (const t of w.tracks) {
     let tr = trails.get(t.id); if (!tr) trails.set(t.id, tr = []);
     const l = tr[tr.length - 1];
-    if (!l || Math.hypot(l[0] - t.x, l[1] - t.y) > 0.05) tr.push([t.x, t.y, now]);
+    if (!t.coast && (!l || Math.hypot(l[0] - t.x, l[1] - t.y) > 0.05)) tr.push([t.x, t.y, now]);
     while (tr.length > 120) tr.shift();
   }
-  for (const [k, tr] of trails) if (!w.tracks.some(t => t.id === k) && now - tr[tr.length - 1][2] > 4000) trails.delete(k);
-  renderCams(); renderTracks(); refreshOrigin();
+  for (const [k, tr] of trails) if (!w.tracks.some(t => t.id === k) && (!tr.length || now - tr[tr.length - 1][2] > 4000)) trails.delete(k);
+  if (w.camsFresh) { renderCams(); refreshOrigin(); }
+  renderTracks(); renderKpis();
   $('empty').style.display = w.cams.length ? 'none' : 'flex';
 });
 
+// ---------------------------------------------------------------- summary + KPI tiles
+let lastStats = {}, lastInfo = null, detRate = null, lastInferN = null, lastInferT = 0;
+function renderKpis() {
+  const cams = world.cams, tracks = world.tracks;
+  const placed = cams.filter(c => c.calibrated).length;
+  const live = tracks.filter(t => !t.coast), coast = tracks.length - live.length;
+  const multi = live.filter(t => t.seenBy.length >= 2).length;
+  $('navCams').textContent = cams.length; $('navPeople').textContent = live.length; $('peopleBadge').textContent = `${live.length} live${coast ? ` · ${coast} last seen` : ''}`;
+  $('kCams').innerHTML = `${cams.length}`;
+  $('kCamsSub').innerHTML = !cams.length ? 'none connected' : placed === cams.length ? `<span class="badge ok">${icon('check', 'width:12px;height:12px')}all on the map</span>`
+    : `<span class="badge warn">${cams.length - placed} not on the map</span> ${placed} placed`;
+  $('kPeople').innerHTML = `${live.length}`;
+  $('kPeopleSub').innerHTML = !tracks.length ? 'nobody in view' : `${multi} seen by 2+ cameras${coast ? ` · <span class="badge">${coast} last seen</span>` : ''}`;
+  const d = new Date();
+  $('summary').textContent = `${d.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' })} · ${cams.length} camera${cams.length === 1 ? '' : 's'} · ${live.length} ${live.length === 1 ? 'person' : 'people'} tracked` + (simOn ? ' · simulation on' : '');
+}
+function renderLatencyKpi() {
+  const e = lastStats.e2e_display, h = lastStats.capture_to_hub;
+  const s = e || h;
+  if (!s) { $('kE2e').innerHTML = '—'; $('kE2eSub').textContent = 'no frames yet'; return; }
+  const over = s.p95 > 150;
+  $('kE2e').innerHTML = `${Math.round(s.p95)}<small>ms</small>`;
+  $('kE2eSub').innerHTML = `<span class="badge ${over ? 'warn' : 'ok'}">${icon(over ? 'alert' : 'check', 'width:12px;height:12px')}${over ? 'over' : 'within'} 150 ms target</span> ${e ? 'p50 ' + Math.round(e.p50) + ' ms' : 'capture → hub'}`;
+}
+function renderDetectorKpi() {
+  const g = (lastInfo && lastInfo.gpu) || {};
+  const inf = lastStats.infer;
+  if (g.status === 'off' || g.status === 'missing') { $('kDet').innerHTML = 'Phones'; $('kDetSub').innerHTML = '<span class="badge">server detector off</span> detecting on each phone'; return; }
+  if (!g.ready) { $('kDet').innerHTML = '…'; $('kDetSub').innerHTML = `<span class="badge warn">${esc(g.status || 'starting')}</span> loading models`; return; }
+  $('kDet').innerHTML = detRate != null ? `${detRate.toFixed(0)}<small>frames/s</small>` : `${g.ms || '—'}<small>ms</small>`;
+  $('kDetSub').innerHTML = `<span class="badge ok dot">${esc(g.device || 'GPU')}</span>${inf ? ' model ' + Math.round(inf.p50) + ' ms' : ''}`;
+}
+
+// ---------------------------------------------------------------- latency page + recording
+const LAT_ROWS = [
+  ['cam_encode', 'Phone: JPEG encode'], ['upload', 'Upload phone → hub'], ['queue', 'Wait for detector'], ['decode', 'Decode JPEG'],
+  ['infer', 'Detector (whole batch)'], ['post', 'Post-process'], ['hub_total', 'Hub: frame in → result out'], ['cam_down', 'Result hub → phone'],
+  ['cam_rtt', 'Phone: send → result'], ['capture_to_hub', 'Capture → hub fused'], ['e2e_display', 'End-to-end: capture → other phone'],
+];
+let recording = null;
+function loadStats() {
+  fetch('/api/stats' + (window.eyeToken ? '?k=' + encodeURIComponent(window.eyeToken) : ''), { cache: 'no-store' }).then(r => r.json()).then(j => {
+    const st = lastStats = j.stats || {};
+    const now = Date.now();
+    if (st.hub_total) { if (lastInferN != null && now > lastInferT) detRate = Math.max(0, (st.hub_total.n - lastInferN) / ((now - lastInferT) / 1000)); lastInferN = st.hub_total.n; lastInferT = now; } else { detRate = null; lastInferN = null; }
+    const s = st.e2e_display || st.capture_to_hub;
+    latHist.push({ t: now, v: s ? s.p95 : null }); while (latHist.length > 120) latHist.shift();
+    const rows = LAT_ROWS.filter(([k]) => st[k]);
+    const max = Math.max(1, ...rows.map(([k]) => st[k].p95));
+    $('lat').innerHTML = rows.length ? '<tr><th>Stage</th><th></th><th>p50</th><th>p95</th></tr>' + rows.map(([k, label]) => {
+      const v = st[k], over = k === 'e2e_display' && v.p95 > 150;
+      return `<tr class="${over ? 'over' : ''}"><td>${label}</td><td class="bar"><div class="meter" title="median ${v.p50} ms · 95th percentile ${v.p95} ms"><i style="width:${(100 * v.p50 / max).toFixed(1)}%"></i><u style="left:${(100 * v.p95 / max).toFixed(1)}%"></u></div></td><td>${v.p50}</td><td>${v.p95}</td></tr>`;
+    }).join('') + (st.batch ? `<tr><td>Frames per batch</td><td></td><td>${st.batch.p50}</td><td>${st.batch.p95}</td></tr>` : '') + (st.dropped ? `<tr><td>Stale frames dropped</td><td></td><td colspan="2">${st.dropped.n}</td></tr>` : '')
+      : '<tr><td class="muted">No frames yet. Connect a camera or run <code>node scripts/bench.js</code>.</td></tr>';
+    recording = j.recording;
+    const on = recording && recording.on;
+    for (const b of [$('recBtn'), $('recBtn2')]) { b.querySelector('span').textContent = on ? `Stop recording · ${recording.secs}s` : 'Record session'; b.classList.toggle('on', !!on); }
+    $('recInfo').innerHTML = recording && recording.dir ? `<span class="badge ${on ? 'bad dot' : 'ok'}">${on ? 'recording' : 'saved'}</span> <code>data/sessions/${esc(recording.dir)}</code> · ${recording.messages} messages · ${recording.frames} frames · ${recording.mb} MB` : 'Not recording.';
+    renderLatencyKpi(); renderDetectorKpi();
+    if ($('page-latency').classList.contains('on')) drawLatChart();
+  }).catch(() => {});
+}
+setInterval(loadStats, 1000); loadStats();
+const toggleRec = () => { client.send({ type: 'record', on: !(recording && recording.on) }); setTimeout(loadStats, 200); };
+$('recBtn').onclick = toggleRec; $('recBtn2').onclick = toggleRec;
+$('latReset').onclick = () => { client.send({ type: 'stats-reset' }); latHist.length = 0; setTimeout(loadStats, 200); };
+
+function drawLatChart() {
+  const svg = $('latChart'); if (!svg || !svg.clientWidth) return;
+  const W = svg.clientWidth, H = svg.clientHeight, padL = 40, padB = 18, padT = 8;
+  const n = 120, bw = (W - padL) / n;
+  const vals = latHist.map(p => p.v).filter(v => v != null);
+  const top = Math.max(200, ...vals) * 1.1;
+  const y = (v) => padT + (H - padT - padB) * (1 - v / top);
+  const ticks = [0, 50, 100, 150, 200, 300, 500, 1000, 2000].filter(v => v <= top);
+  let out = ticks.map(v => `<line x1="${padL}" x2="${W}" y1="${y(v)}" y2="${y(v)}" stroke="${C.border}" stroke-width="1"/><text x="${padL - 8}" y="${y(v) + 4}" text-anchor="end" font-size="11" fill="${C['muted-foreground']}" font-family="var(--font-mono)">${v}</text>`).join('');
+  out += `<line x1="${padL}" x2="${W}" y1="${y(150)}" y2="${y(150)}" stroke="${C.warning}" stroke-width="1.5" stroke-dasharray="5 4"/>`;
+  if (!vals.length) out += `<text x="${(padL + W) / 2}" y="${H / 2}" text-anchor="middle" font-size="13" fill="${C['muted-foreground']}">No frames yet — connect a camera</text>`;
+  const start = n - latHist.length;
+  latHist.forEach((p, i) => {
+    if (p.v == null) return;
+    const x = padL + (start + i) * bw + 1, h = Math.max(2, y(0) - y(p.v)), last = i === latHist.length - 1;
+    out += `<rect class="b" data-i="${i}" x="${x.toFixed(1)}" y="${(y(0) - h).toFixed(1)}" width="${Math.max(1, bw - 2).toFixed(1)}" height="${h.toFixed(1)}" rx="${Math.min(4, (bw - 2) / 2).toFixed(1)}" fill="${last ? C.primary : p.v > 150 ? C.warning : rgba(C.primary, 0.35)}"/>`;
+  });
+  out += `<text x="${W}" y="${H - 2}" text-anchor="end" font-size="11" fill="${C['muted-foreground']}">now</text><text x="${padL}" y="${H - 2}" font-size="11" fill="${C['muted-foreground']}">2 min ago</text>`;
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  svg.innerHTML = out;
+}
+$('latChart').addEventListener('mousemove', (e) => {
+  const svg = $('latChart'), r = svg.getBoundingClientRect(), tip = $('latTip');
+  const i = Math.floor((e.clientX - r.left - 40) / ((r.width - 40) / 120)) - (120 - latHist.length);
+  const p = latHist[i];
+  if (!p || p.v == null) { tip.style.display = 'none'; return; }
+  tip.innerHTML = `<b>${Math.round(p.v)} ms</b> · ${new Date(p.t).toLocaleTimeString()}`;
+  tip.style.left = (e.clientX - r.left) + 'px'; tip.style.top = (e.clientY - r.top - 8) + 'px'; tip.style.display = 'block';
+});
+$('latChart').addEventListener('mouseleave', () => { $('latTip').style.display = 'none'; });
+addEventListener('resize', drawLatChart);
+
 // ---------------------------------------------------------------- join link + QR (ngrok public link preferred)
-let joinLinks = [], joinIdx = 0, lastInfo = null;
+let joinLinks = [], joinIdx = 0;
 function loadInfo() {
   fetch('/api/info', { cache: 'no-store' }).then(r => r.json()).then(info => {
     lastInfo = info;
     $('ver').textContent = 'v' + info.version;
     const local = /^(localhost|127\.0\.0\.1)$/.test(location.hostname);
-    const links = [];
-    if (info.public) links.push({ kind: '🌍 Internet link (ngrok) — works on any network', url: info.public + '/c' });
-    else if (!local && location.protocol === 'https:') links.push({ kind: '🌍 Public link', url: location.origin + '/c' });
-    info.https.forEach(u => links.push({ kind: '📶 Same Wi-Fi link', url: u + '/c' }));
-    if (!links.length) links.push({ kind: 'Link', url: location.origin + '/c' });
+    const links = [], k = info.token ? '?k=' + info.token : '';
+    if (info.public) links.push({ kind: 'Internet link (ngrok) — any network', url: info.public + '/c' + k });
+    else if (!local && location.protocol === 'https:') links.push({ kind: 'Public link', url: location.origin + '/c' + k });
+    info.https.forEach(u => links.push({ kind: 'Same Wi-Fi link', url: u + '/c' + k }));
+    if (!links.length) links.push({ kind: 'Link', url: location.origin + '/c' + k });
     const key = links.map(l => l.url).join();
     if (key !== joinLinks.map(l => l.url).join()) { joinLinks = links; joinIdx = 0; showJoin(); }
-    const st = info.ngrok, box = $('ngrokBox');
-    const g = info.gpu || {};
-    const gpuLine = g.ready ? `<div style="color:#3f6">⚡ GPU YOLO: ${g.device || 'CUDA'} (${g.ms ? g.ms + ' ms' : 'ready'})</div>`
-      : g.status === 'loading' || g.status === 'starting' ? `<div style="color:var(--yel)">⚡ GPU YOLO: loading models…</div>`
-      : g.status === 'off' || g.status === 'missing' ? `<div class="muted">GPU worker off (using phone fallback)</div>`
-      : `<div style="color:var(--yel)">⚡ GPU YOLO: ${g.status || 'starting'}</div>`;
-    box.innerHTML = gpuLine + (st === 'running' ? `<span style="color:#3f6">● ngrok running</span> — dashboard from anywhere: <a style="color:var(--yel)" href="${info.public}" target="_blank">${info.public}</a>`
-      : st === 'starting' ? '<span class="muted">starting ngrok…</span>'
-      : st === 'not-installed' ? '<span style="color:var(--yel)">ngrok not installed</span> — for an internet link: <code>brew install ngrok</code>, then <code>ngrok config add-authtoken &lt;your token&gt;</code> (free at dashboard.ngrok.com), restart EYE.'
-      : st === 'needs-auth' ? '<span style="color:var(--yel)">ngrok needs your authtoken</span>: run <code>ngrok config add-authtoken &lt;token&gt;</code> (free at dashboard.ngrok.com) and restart EYE.'
-      : st === 'off' ? '<span class="muted">ngrok disabled (EYE_NGROK=0)</span>'
-      : `<span style="color:var(--yel)">ngrok: ${st}</span> <span class="muted">${info.ngrokMsg || ''}</span>`);
+    const st = info.ngrok, g = info.gpu || {};
+    const det = g.ready ? `<span class="badge ok dot">ready</span> ${esc(g.device || 'GPU')}${g.ms ? ' · ' + g.ms + ' ms' : ''}`
+      : g.status === 'off' || g.status === 'missing' ? '<span class="badge">off</span> phones detect on their own'
+      : `<span class="badge warn">${esc(g.status || 'starting')}</span> loading models…`;
+    const net = st === 'running' ? `<span class="badge ok dot">ngrok</span> <a href="${esc(info.public)}" target="_blank" style="color:var(--primary)">${esc(info.public)}</a>`
+      : st === 'starting' ? '<span class="badge">starting ngrok…</span>'
+      : st === 'not-installed' ? 'Same Wi-Fi only. For any network: <code>brew install ngrok</code>, then <code>ngrok config add-authtoken &lt;token&gt;</code> and restart.'
+      : st === 'needs-auth' ? '<span class="badge warn">ngrok needs a token</span> <code>ngrok config add-authtoken &lt;token&gt;</code>, then restart.'
+      : st === 'off' ? 'Same Wi-Fi only (ngrok disabled).'
+      : `<span class="badge warn">ngrok: ${esc(st)}</span> ${esc(info.ngrokMsg || '')}`;
+    $('ngrokBox').innerHTML = `<div><span class="k">Detector</span><span>${det}</span></div><div><span class="k">Network</span><span>${net}</span></div>`;
+    renderDetectorKpi();
   }).catch(() => {});
 }
 function showJoin() {
@@ -186,7 +565,7 @@ function showJoin() {
   $('joinKind').textContent = l.kind;
   $('joinUrl').textContent = l.url;
   try { const q = qrcode(0, 'M'); q.addData(l.url); q.make(); $('qr').innerHTML = q.createImgTag(4, 0); } catch (e) { $('qr').textContent = 'QR unavailable'; }
-  $('joinHint').innerHTML = l.url.includes(':8443') ? 'Phone must be on the same Wi-Fi as this computer. Accept the certificate warning once (Advanced → Proceed).'
+  $('joinHint').innerHTML = l.kind.startsWith('Same Wi-Fi') ? 'The phone must be on the same Wi-Fi. Accept the certificate warning once (Advanced → Proceed).'
     : 'Works from any network. ngrok shows a “Visit Site” page once — tap it.';
   $('joinSwap').style.display = joinLinks.length > 1 ? '' : 'none';
   $('joinSwap').textContent = 'Other link (' + (joinIdx + 1) + '/' + joinLinks.length + ')';
@@ -194,45 +573,45 @@ function showJoin() {
 $('joinSwap').onclick = () => { joinIdx = (joinIdx + 1) % joinLinks.length; showJoin(); };
 loadInfo(); setInterval(loadInfo, 4000);
 client.on('public-url', loadInfo);
-$('copy').onclick = () => navigator.clipboard.writeText($('joinUrl').textContent);
+$('copy').onclick = () => { navigator.clipboard.writeText($('joinUrl').textContent); $('copy').innerHTML = icon('check') + 'Copied'; setTimeout(() => { $('copy').innerHTML = icon('copy') + 'Copy link'; }, 1500); };
 
 // ---------------------------------------------------------------- auto-calibration
 function refreshOrigin() {
   const sel = $('acOrigin'), cur = sel.value;
-  const opts = world.cams.map(c => `<option value="${c.id}">${c.name}</option>`).join('');
-  if (sel.dataset.o !== opts) { sel.innerHTML = opts; sel.dataset.o = opts; if (world.cams.some(c => c.id === cur)) sel.value = cur; }
+  const opts = world.cams.map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('');
+  if (sel.dataset.o !== opts) { sel.innerHTML = opts || '<option value="">no cameras</option>'; sel.dataset.o = opts; if (world.cams.some(c => c.id === cur)) sel.value = cur; }
 }
 $('acStart').onclick = () => { if (!world.cams.length) return alert('Connect cameras first'); client.send({ type: 'autocal-start', origin: $('acOrigin').value, personH: +$('acH').value || 1.7 }); };
 $('acStop').onclick = () => client.send({ type: 'autocal-stop' });
 $('acApply').onclick = () => client.send({ type: 'autocal-apply' });
 client.on('autocal-status', (m) => {
   const name = (id) => (world.cams.find(c => c.id === id) || {}).name || id;
-  const rows = Object.entries(m.status || {}).map(([id, t]) => `<div>${(m.solved || []).includes(id) ? '<b style="color:#3f6">✓</b>' : '<span style="color:var(--yel)">…</span>'} <b>${name(id)}</b> ${t}</div>`).join('');
-  $('acStatus').innerHTML = (m.applied ? '<div style="color:#3f6">Applied ✓ — cameras now know their real positions.</div>' : m.active ? '<div style="color:var(--yel)">Collecting… walk slowly through every view.</div>' : '') + rows;
+  const rows = Object.entries(m.status || {}).map(([id, t]) => `<div>${(m.solved || []).includes(id) ? `<span style="color:var(--success)">✓</span>` : `<span style="color:var(--warning)">…</span>`} <b>${esc(name(id))}</b> ${esc(t)}</div>`).join('');
+  $('acStatus').innerHTML = (m.applied ? '<div><span class="badge ok">applied</span> cameras now know their real positions.</div>' : m.active ? '<div><span class="badge warn dot">collecting</span> walk slowly through every view.</div>' : '') + rows;
   $('acApply').disabled = !m.active || (m.solved || []).length < 2;
-  $('acApply').classList.toggle('on', !$('acApply').disabled);
+  $('acApply').classList.toggle('btn-primary', !$('acApply').disabled);
 });
 
 // ---------------------------------------------------------------- layout editor
+const delBtn = (i) => `<button class="btn btn-ghost btn-icon btn-sm" data-del="${i}" title="Remove">${icon('x')}</button>`;
 function renderPts() {
   const t = $('ptTable');
-  t.innerHTML = '<tr class="muted small"><td>name</td><td>x</td><td>y</td><td></td></tr>' + editPts.map((p, i) =>
-    `<tr><td><input data-i="${i}" data-k="name" value="${p.name}" style="width:44px"></td><td><input data-i="${i}" data-k="x" type="number" step="0.05" value="${p.x}"></td>` +
-    `<td><input data-i="${i}" data-k="y" type="number" step="0.05" value="${p.y}"></td><td><button class="btn" data-del="${i}">✕</button></td></tr>`).join('');
+  t.innerHTML = editPts.length ? '<tr><th>Name</th><th>x</th><th>y</th><th></th></tr>' + editPts.map((p, i) =>
+    `<tr><td><input data-i="${i}" data-k="name" value="${esc(p.name)}"></td><td><input data-i="${i}" data-k="x" type="number" step="0.05" value="${p.x}"></td>` +
+    `<td><input data-i="${i}" data-k="y" type="number" step="0.05" value="${p.y}"></td><td style="width:34px">${delBtn(i)}</td></tr>`).join('') : '<tr><td class="muted small">No floor points.</td></tr>';
   t.querySelectorAll('input').forEach(inp => inp.oninput = () => { const p = editPts[+inp.dataset.i]; p[inp.dataset.k] = inp.dataset.k === 'name' ? inp.value : +inp.value; });
   t.querySelectorAll('[data-del]').forEach(b => b.onclick = () => { editPts.splice(+b.dataset.del, 1); renderPts(); });
 }
 $('ptAdd').onclick = () => { const n = String.fromCharCode(65 + editPts.length); editPts.push({ name: n, x: 0, y: 0 }); renderPts(); };
 $('ptSave').onclick = () => { client.send({ type: 'layout', layout: { ...(layout || {}), points: editPts, markers: editMk } }); };
-$('ptSq').textContent = 'Add 2×2 m square';
 $('ptSq').onclick = () => { editPts = [{ name: 'A', x: 0, y: 0 }, { name: 'B', x: 2, y: 0 }, { name: 'C', x: 2, y: 2 }, { name: 'D', x: 0, y: 2 }]; renderPts(); };
 
 function renderMk() {
   const t = $('mkTable');
-  t.innerHTML = '<tr class="muted small"><td>id</td><td>x</td><td>y</td><td>z</td><td>yaw°</td><td>mount</td><td>size m</td><td></td></tr>' + editMk.map((m, i) =>
-    `<tr>${['id', 'x', 'y', 'z', 'yaw'].map(k => `<td><input data-i="${i}" data-k="${k}" type="number" step="${k === 'id' || k === 'yaw' ? 1 : 0.05}" value="${m[k]}" style="width:${k === 'id' ? 36 : 52}px"></td>`).join('')}` +
+  t.innerHTML = editMk.length ? '<tr><th>id</th><th>x</th><th>y</th><th>z</th><th>yaw°</th><th>mount</th><th>size m</th><th></th></tr>' + editMk.map((m, i) =>
+    `<tr>${['id', 'x', 'y', 'z', 'yaw'].map(k => `<td><input data-i="${i}" data-k="${k}" type="number" step="${k === 'id' || k === 'yaw' ? 1 : 0.05}" value="${m[k]}"></td>`).join('')}` +
     `<td><select data-i="${i}" data-k="mount"><option ${m.mount === 'wall' ? 'selected' : ''}>wall</option><option ${m.mount === 'floor' ? 'selected' : ''}>floor</option></select></td>` +
-    `<td><input data-i="${i}" data-k="size" type="number" step="0.005" value="${m.size}" style="width:56px"></td><td><button class="btn" data-del="${i}">✕</button></td></tr>`).join('');
+    `<td><input data-i="${i}" data-k="size" type="number" step="0.005" value="${m.size}"></td><td style="width:34px">${delBtn(i)}</td></tr>`).join('') : '<tr><td class="muted small">No markers.</td></tr>';
   t.querySelectorAll('input,select').forEach(inp => inp.oninput = () => { const m = editMk[+inp.dataset.i]; m[inp.dataset.k] = inp.dataset.k === 'mount' ? inp.value : +inp.value; });
   t.querySelectorAll('[data-del]').forEach(b => b.onclick = () => { editMk.splice(+b.dataset.del, 1); renderMk(); });
 }
@@ -287,7 +666,7 @@ function drawCamOverlay(el, c) {
       ctx.stroke();
     }
     const lbl = `${(d.cls || 'person').toUpperCase()} ${Math.round((d.score || 0) * 100)}%`;
-    ctx.font = '700 11px ui-monospace, monospace';
+    ctx.font = '600 11px "JetBrains Mono", ui-monospace, monospace';
     const tw = ctx.measureText(lbl).width + 8;
     ctx.fillStyle = '#FFD400'; ctx.fillRect(x, Math.max(0, y - 16), tw, 16);
     ctx.fillStyle = '#111'; ctx.fillText(lbl, x + 4, Math.max(12, y - 4));
@@ -301,32 +680,38 @@ function renderCams() {
   for (const c of world.cams) {
     let el = cards.get(c.id);
     if (!el) {
-      el = document.createElement('div'); el.className = 'cam';
-      el.innerHTML = `<div class="head"><b class="nm"></b><span class="tags"></span><button class="btn vw">▶ view</button></div><div class="vwrap"><video playsinline muted autoplay></video><canvas class="ov"></canvas></div><div class="meta"></div>`;
+      el = document.createElement('div'); el.className = 'card cam';
+      el.innerHTML = `<div class="card-h"><svg class="i" style="color:var(--cam)"><use href="#i-cam"/></svg><span class="nm"></span><span class="tags"></span><span class="grow"></span><button class="btn btn-sm vw">${icon('play')}View</button></div>` +
+        `<div class="vwrap"><video playsinline muted autoplay></video><canvas class="ov"></canvas></div><div class="meta"></div>`;
       el.querySelector('.vw').onclick = async () => {
-        const wrap = el.querySelector('.vwrap'), v = el.querySelector('video');
-        if (v.srcObject) { client.unwatch(c.id); v.srcObject = null; wrap.style.display = 'none'; el.querySelector('.vw').textContent = '▶ view'; return; }
-        el.querySelector('.vw').textContent = '…';
-        try { v.srcObject = await client.watch(c.id); wrap.style.display = 'block'; v.play().catch(() => {}); el.querySelector('.vw').textContent = '■ hide'; }
-        catch (e) { el.querySelector('.vw').textContent = '▶ retry'; }
+        const wrap = el.querySelector('.vwrap'), v = el.querySelector('video'), b = el.querySelector('.vw');
+        if (v.srcObject) { client.unwatch(c.id); v.srcObject = null; wrap.style.display = 'none'; b.innerHTML = icon('play') + 'View'; return; }
+        b.textContent = 'Connecting…';
+        try { v.srcObject = await client.watch(c.id); wrap.style.display = 'block'; v.play().catch(() => {}); b.innerHTML = icon('x') + 'Hide'; }
+        catch (e) { b.innerHTML = icon('play') + 'Retry'; }
       };
       box.appendChild(el); cards.set(c.id, el);
     }
     el.querySelector('.nm').textContent = c.name;
-    el.querySelector('.tags').innerHTML = (c.sim ? '<span class="tag sim">SIM</span> ' : '') + (c.calibrated ? '<span class="tag ok">CALIBRATED</span>' : '<span class="tag warn">NOT CALIBRATED</span>') + (c.gyro ? ' <span class="tag">GYRO</span>' : '');
+    el.querySelector('.tags').innerHTML = (c.sim ? '<span class="badge sim">sim</span>' : '') + (c.calibrated ? '<span class="badge ok">on the map</span>' : '<span class="badge warn">not on the map</span>') +
+      (c.ar ? '<span class="badge info">AR</span>' : c.gyro ? '<span class="badge">gyro</span>' : '');
     const seen = world.tracks.filter(t => t.seenBy.includes(c.id)).length;
     const detNow = Math.max(seen, (c.preview || []).length);
-    el.querySelector('.meta').textContent = c.pose ? `${c.track || ''} · pos (${c.pose.C[0].toFixed(2)}, ${c.pose.C[1].toFixed(2)}) h=${c.pose.C[2].toFixed(2)}m · det ${c.fps}fps · sees ${detNow} · ${c.res || ''}`
-      : `${c.track || 'not localized'} · det ${c.fps}fps · sees ${detNow} · ${c.ar ? 'look at same person 3s or tap Align → Sync' : 'show a marker, Auto-calibrate, or Floor calib'}`;
+    const kv = (k, v) => `<div><span>${k}</span><b>${esc(v)}</b></div>`;
+    el.querySelector('.meta').innerHTML = (c.pose ? kv('Position', `${c.pose.C[0].toFixed(2)}, ${c.pose.C[1].toFixed(2)} m`) + kv('Height', `${c.pose.C[2].toFixed(2)} m`) : '') +
+      kv('Detection', `${c.fps || 0} fps`) + kv('Sees now', `${detNow} ${detNow === 1 ? 'person' : 'people'}`) + kv('Tracking', c.track || (c.pose ? '—' : 'not localized')) + kv('Video', c.res || '—') +
+      (c.pose ? '' : `<div class="hint">${icon('alert', 'width:13px;height:13px;vertical-align:-2px')} ${c.ar ? 'Point it at the same person as another camera for 3 s, or tap Align → Sync on the phone.' : 'Show it a marker, run Auto-calibrate, or use floor calibration.'}</div>`);
     drawCamOverlay(el, c);
   }
-  if (!world.cams.length) box.innerHTML = '<div class="muted small">No cameras yet. Open the link above on a phone.</div>';
-  else { const p = box.querySelector(':scope > .muted'); if (p) p.remove(); }
+  if (!world.cams.length) box.innerHTML = '<div class="card"><div class="card-b note" style="margin:0">No cameras yet. Open <b>Add a camera</b> and scan the QR code with a phone.</div></div>';
+  else { const p = box.querySelector(':scope > .card:not(.cam)'); if (p) p.remove(); }
 }
 function renderTracks() {
   const name = (id) => (world.cams.find(c => c.id === id) || {}).name || id;
-  $('tracks').innerHTML = world.tracks.length ? world.tracks.map(t =>
-    `<div><b style="color:var(--yel)">T${t.id}</b> ${t.cls} (${t.x.toFixed(2)}, ${t.y.toFixed(2)}) h${t.h.toFixed(2)}m · seen by ${t.seenBy.map(name).join(', ') || '—'}</div>`).join('') : 'none';
+  const tr = world.tracks.slice().sort((a, b) => (a.coast - b.coast) || a.id - b.id);
+  $('tracks').innerHTML = tr.length ? tr.map(t => `<div class="prow"><span class="pd${t.coast ? ' coast' : ''}"></span><b>T${t.id}</b>` +
+    `<span class="pv">${t.self ? `carrying ${esc(name(t.self))}${t.seenBy.length ? ' · seen by ' + t.seenBy.map(name).map(esc).join(', ') : ' · not in any camera view'}` : t.coast ? `last seen ${(t.stale / 1000).toFixed(0)} s ago${t.lastBy ? ' by ' + esc(name(t.lastBy)) : ''}` : 'seen by ' + (t.seenBy.map(name).map(esc).join(', ') || '—')}</span>` +
+    `<span class="pp">${t.x.toFixed(1)}, ${t.y.toFixed(1)}</span></div>`).join('') : '<div class="emptyline">Nobody tracked right now.</div>';
 }
 
 // ---------------------------------------------------------------- map
@@ -352,89 +737,103 @@ function draw(now) {
   requestAnimationFrame(draw);
   const dpr = window.devicePixelRatio || 1;
   const r = cv.getBoundingClientRect();
+  if (!r.width || !r.height) return; // map hidden (another page)
   if (cv.width !== Math.round(r.width * dpr) || cv.height !== Math.round(r.height * dpr)) { cv.width = Math.round(r.width * dpr); cv.height = Math.round(r.height * dpr); }
   fit();
-  const lw = dpr;
-  ctx.fillStyle = '#0b0d10'; ctx.fillRect(0, 0, cv.width, cv.height);
-  // grid
+  const lw = dpr, mono = (wt, px) => `${wt} ${px * dpr}px "JetBrains Mono", ui-monospace, monospace`;
+  const w = client.predictedWorld ? client.predictedWorld() : world;
+  ctx.fillStyle = C['map-bg']; ctx.fillRect(0, 0, cv.width, cv.height);
+  // 1 m grid
   const [gx0, gy1] = S2W(0, 0), [gx1, gy0] = S2W(cv.width, cv.height);
   ctx.lineWidth = lw;
-  for (let x = Math.floor(gx0); x <= gx1; x++) { const [u] = W2S(x, 0); ctx.strokeStyle = x === 0 ? '#2e3540' : '#161a20'; ctx.beginPath(); ctx.moveTo(u, 0); ctx.lineTo(u, cv.height); ctx.stroke(); }
-  for (let y = Math.floor(gy0); y <= gy1; y++) { const [, v] = W2S(0, y); ctx.strokeStyle = y === 0 ? '#2e3540' : '#161a20'; ctx.beginPath(); ctx.moveTo(0, v); ctx.lineTo(cv.width, v); ctx.stroke(); }
-  ctx.fillStyle = '#4a5260'; ctx.font = `${11 * dpr}px ui-monospace`; ctx.fillText('1 m grid', 10 * dpr, cv.height - 100 * dpr);
-  // simulator walls (only while Simulation is ON): dashed purple, never part of the live map
-  ((simLayout && simLayout.walls) || []).forEach(w => {
-    const a = W2S(w[0], w[1]), b = W2S(w[2], w[3]);
-    ctx.strokeStyle = 'rgba(160,120,255,0.7)'; ctx.lineWidth = 3 * lw; ctx.setLineDash([6 * lw, 5 * lw]);
+  for (let x = Math.floor(gx0); x <= gx1; x++) { const [u] = W2S(x, 0); ctx.strokeStyle = x === 0 ? C['map-axis'] : C['map-grid']; ctx.beginPath(); ctx.moveTo(u, 0); ctx.lineTo(u, cv.height); ctx.stroke(); }
+  for (let y = Math.floor(gy0); y <= gy1; y++) { const [, v] = W2S(0, y); ctx.strokeStyle = y === 0 ? C['map-axis'] : C['map-grid']; ctx.beginPath(); ctx.moveTo(0, v); ctx.lineTo(cv.width, v); ctx.stroke(); }
+  // simulator walls (only while Simulation is ON): dashed, never part of the live map
+  ((simLayout && simLayout.walls) || []).forEach(wl => {
+    const a = W2S(wl[0], wl[1]), b = W2S(wl[2], wl[3]);
+    ctx.strokeStyle = C['sim-wall']; ctx.lineWidth = 3 * lw; ctx.setLineDash([6 * lw, 5 * lw]);
     ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke(); ctx.setLineDash([]);
   });
-  // your real walls (drawn by you)
-  ((layout && layout.walls) || []).concat(wallDraft ? [wallDraft] : []).forEach(w => {
-    const a = W2S(w[0], w[1]), b = W2S(w[2], w[3]);
-    ctx.strokeStyle = '#c9ced6'; ctx.lineWidth = 5 * lw; ctx.lineCap = 'round';
+  // your real walls
+  ((layout && layout.walls) || []).concat(wallDraft ? [wallDraft] : []).forEach(wl => {
+    const a = W2S(wl[0], wl[1]), b = W2S(wl[2], wl[3]);
+    ctx.strokeStyle = C['map-wall']; ctx.lineWidth = 5 * lw; ctx.lineCap = 'round';
     ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
   });
-  // layout points
+  // floor points
+  ctx.font = mono(600, 11);
   (layout ? layout.points : []).forEach(p => {
     const [u, v] = W2S(p.x, p.y);
-    ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.5 * lw;
+    ctx.strokeStyle = C['map-ink']; ctx.lineWidth = 1.5 * lw;
     ctx.beginPath(); ctx.moveTo(u - 7 * lw, v); ctx.lineTo(u + 7 * lw, v); ctx.moveTo(u, v - 7 * lw); ctx.lineTo(u, v + 7 * lw); ctx.stroke();
-    ctx.fillStyle = '#fff'; ctx.fillText(p.name, u + 6 * lw, v - 6 * lw);
+    ctx.fillStyle = C['map-label']; ctx.fillText(p.name, u + 6 * lw, v - 6 * lw);
   });
   // tracking markers
   ((layout && layout.markers) || []).forEach(m => {
     const [u, v] = W2S(m.x, m.y), yaw = (m.yaw || 0) * Math.PI / 180;
     ctx.save(); ctx.translate(u, v); ctx.rotate(-yaw);
     const s = Math.max(8 * lw, m.size * view.k);
-    if (m.mount === 'wall') { ctx.fillStyle = '#fff'; ctx.fillRect(-2 * lw, -s / 2, 4 * lw, s); ctx.strokeStyle = '#fff'; ctx.beginPath(); ctx.moveTo(2 * lw, 0); ctx.lineTo(12 * lw, 0); ctx.stroke(); }
-    else { ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.5 * lw; ctx.strokeRect(-s / 2, -s / 2, s, s); }
+    ctx.fillStyle = C['map-ink']; ctx.strokeStyle = C['map-ink']; ctx.lineWidth = 1.5 * lw;
+    if (m.mount === 'wall') { ctx.fillRect(-2 * lw, -s / 2, 4 * lw, s); ctx.beginPath(); ctx.moveTo(2 * lw, 0); ctx.lineTo(12 * lw, 0); ctx.stroke(); }
+    else ctx.strokeRect(-s / 2, -s / 2, s, s);
     ctx.restore();
-    ctx.fillStyle = '#fff'; ctx.font = `700 ${11 * dpr}px ui-monospace`; ctx.fillText('#' + m.id, u + 8 * lw, v + 14 * lw);
+    ctx.fillStyle = C['map-label']; ctx.font = mono(700, 11); ctx.fillText('#' + m.id, u + 8 * lw, v + 14 * lw);
   });
   // cameras
-  for (const c of world.cams) {
+  for (const c of w.cams) {
     if (!c.pose) continue;
     const [u, v] = W2S(c.pose.C[0], c.pose.C[1]);
     if (c.pose.foot && c.pose.foot.length > 2) { // what this camera covers on the floor
-      ctx.fillStyle = 'rgba(60,240,255,0.10)'; ctx.strokeStyle = 'rgba(60,240,255,0.45)'; ctx.lineWidth = lw;
+      ctx.fillStyle = rgba(C.cam, 0.10); ctx.strokeStyle = rgba(C.cam, 0.5); ctx.lineWidth = lw;
       ctx.beginPath(); c.pose.foot.forEach((p, i) => { const s = W2S(p[0], p[1]); i ? ctx.lineTo(s[0], s[1]) : ctx.moveTo(s[0], s[1]); });
       ctx.closePath(); ctx.fill(); ctx.stroke();
     }
-    if (c.pose.pitch > -1.2) { // heading tick
-      ctx.strokeStyle = '#3CF0FF'; ctx.lineWidth = 2 * lw; ctx.beginPath(); ctx.moveTo(u, v);
+    if (c.pose.pitch > -1.2) {
+      ctx.strokeStyle = C.cam; ctx.lineWidth = 2 * lw; ctx.beginPath(); ctx.moveTo(u, v);
       ctx.lineTo(u + Math.cos(c.pose.yaw) * 18 * lw, v - Math.sin(c.pose.yaw) * 18 * lw); ctx.stroke();
     }
-    ctx.fillStyle = '#3CF0FF'; ctx.beginPath(); ctx.arc(u, v, 6 * lw, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = '#e8eaed'; ctx.font = `600 ${12 * dpr}px ui-monospace`;
-    ctx.fillText(`${c.name}  h${c.pose.C[2].toFixed(1)}m`, u + 9 * lw, v + 4 * lw);
+    ctx.fillStyle = C['map-bg']; ctx.beginPath(); ctx.arc(u, v, 8 * lw, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = C.cam; ctx.beginPath(); ctx.arc(u, v, 6 * lw, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = C['map-label']; ctx.font = mono(600, 12);
+    ctx.fillText(c.name, u + 11 * lw, v + 4 * lw);
+    ctx.fillStyle = C['map-faint']; ctx.font = mono(400, 11);
+    ctx.fillText(`h ${c.pose.C[2].toFixed(1)} m`, u + 11 * lw, v + 18 * lw);
   }
-  // sight lines + tracks
-  for (const t of world.tracks) {
+  // sight lines, trails, people
+  for (const t of w.tracks) {
     const [u, v] = W2S(t.x, t.y);
-    if (opt.lines) for (const cid of t.seenBy) {
-      const c = world.cams.find(c => c.id === cid); if (!c || !c.pose) continue;
+    if (opt.lines && !t.coast) for (const cid of t.seenBy) {
+      const c = w.cams.find(c => c.id === cid); if (!c || !c.pose) continue;
       const [cu, cv2] = W2S(c.pose.C[0], c.pose.C[1]);
-      ctx.strokeStyle = 'rgba(60,240,255,0.55)'; ctx.setLineDash([4 * lw, 4 * lw]); ctx.lineWidth = lw;
+      ctx.strokeStyle = rgba(C.cam, 0.55); ctx.setLineDash([4 * lw, 4 * lw]); ctx.lineWidth = lw;
       ctx.beginPath(); ctx.moveTo(cu, cv2); ctx.lineTo(u, v); ctx.stroke(); ctx.setLineDash([]);
     }
     const tr = trails.get(t.id);
     if (opt.trails && tr && tr.length > 1) {
-      ctx.strokeStyle = 'rgba(255,212,0,0.35)'; ctx.lineWidth = 2 * lw; ctx.beginPath();
+      ctx.strokeStyle = rgba(C.person, 0.45); ctx.lineWidth = 2 * lw; ctx.lineJoin = 'round'; ctx.beginPath();
       tr.forEach((p, i) => { const [a, b] = W2S(p[0], p[1]); i ? ctx.lineTo(a, b) : ctx.moveTo(a, b); }); ctx.stroke();
     }
+    ctx.font = mono(700, 12);
+    if (t.coast) {  // nobody sees it now: dashed ring = how far it may have moved since
+      ctx.strokeStyle = C['person-ring']; ctx.globalAlpha = 0.8; ctx.setLineDash([4 * lw, 4 * lw]); ctx.lineWidth = 1.5 * lw;
+      ctx.beginPath(); ctx.arc(u, v, Math.max(10 * lw, (t.unc || 0.5) * view.k), 0, Math.PI * 2); ctx.stroke(); ctx.setLineDash([]);
+      ctx.beginPath(); ctx.arc(u, v, 6 * lw, 0, Math.PI * 2); ctx.stroke(); ctx.globalAlpha = 1;
+      ctx.fillStyle = C['map-faint']; ctx.fillText(`T${t.id} · last seen ${(t.stale / 1000).toFixed(0)}s`, u + 11 * lw, v - 9 * lw);
+      continue;
+    }
     const pulse = 0.5 + 0.5 * Math.sin(now / 200);
-    ctx.fillStyle = `rgba(255,212,0,${0.15 + 0.15 * pulse})`; ctx.beginPath(); ctx.arc(u, v, Math.max(10 * lw, t.w / 2 * view.k + 6 * lw), 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = '#FFD400'; ctx.beginPath(); ctx.arc(u, v, 6 * lw, 0, Math.PI * 2); ctx.fill();
-    ctx.strokeStyle = '#FFD400'; ctx.lineWidth = 2 * lw; ctx.beginPath(); ctx.moveTo(u, v); ctx.lineTo(u + t.vx * view.k, v - t.vy * view.k); ctx.stroke();
-    ctx.fillStyle = '#FFD400'; ctx.font = `700 ${12 * dpr}px ui-monospace`;
-    ctx.fillText(`T${t.id} ${t.cls}`, u + 10 * lw, v - 8 * lw);
+    ctx.fillStyle = rgba(C.person, 0.14 + 0.14 * pulse); ctx.beginPath(); ctx.arc(u, v, Math.max(10 * lw, t.w / 2 * view.k + 6 * lw), 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = C.person; ctx.lineWidth = 2 * lw; ctx.beginPath(); ctx.moveTo(u, v); ctx.lineTo(u + t.vx * view.k, v - t.vy * view.k); ctx.stroke();
+    ctx.fillStyle = C.person; ctx.strokeStyle = C['person-ring']; ctx.lineWidth = 1.5 * lw;
+    ctx.beginPath(); ctx.arc(u, v, 6 * lw, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = C['map-label']; ctx.fillText(t.self ? `T${t.id} · ${(w.cams.find(c => c.id === t.self) || {}).name || 'team'}` : `T${t.id}`, u + 11 * lw, v - 9 * lw);
   }
 }
 requestAnimationFrame(draw);
 
 // wall drawing
 let wallDraft = null;
-$('tWall').onclick = () => { opt.wall = !opt.wall; $('tWall').classList.toggle('on', opt.wall); };
+$('tWall').onclick = () => { opt.wall = !opt.wall; $('tWall').classList.toggle('on', opt.wall); document.body.classList.toggle('walling', opt.wall); };
 $('tClearWalls').onclick = () => { if (!layout) return; client.send({ type: 'layout', layout: { ...layout, walls: [] } }); };
 $('tLines').onclick = () => { opt.lines = !opt.lines; $('tLines').classList.toggle('on', opt.lines); };
 $('tTrails').onclick = () => { opt.trails = !opt.trails; $('tTrails').classList.toggle('on', opt.trails); };
@@ -447,6 +846,8 @@ cv.addEventListener('pointerup', () => {
     client.send({ type: 'layout', layout: { ...layout, walls: (layout.walls || []).concat([wallDraft]) } });
   wallDraft = null;
 });
+
+show(location.hash.slice(1) || 'overview');
 </script>
 </body>
 </html>

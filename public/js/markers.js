@@ -369,7 +369,26 @@
     return { cam, ids: cam.markerIds, rms: best.rms, area: use[0].d.area };
   }
 
-  const Markers = { DICT, cells, svg, detect, solve, refinePose, markerFrame, markerCornersWorld, rot, rotAngle, expRot };
+  /**
+   * Find the lens field of view from the markers themselves: the value at which all marker corners line up
+   * best. Needs two or more known markers in view (one flat square does not pin the lens down).
+   * Returns {fov, rms, gain} or null. `gain` = how much worse the fit is 10 degrees away (higher = surer).
+   */
+  function estimateFov(dets, layoutMarkers, W, H, opts = {}) {
+    const known = dets.filter(d => (layoutMarkers || []).some(m => +m.id === d.id));
+    if (known.length < 2) return null;
+    const rmsAt = (f) => { const r = solve(known, layoutMarkers, W, H, f, opts); return r ? r.rms : Infinity; };
+    let best = { fov: 0, rms: Infinity };
+    for (let f = 44; f <= 112; f += 4) { const r = rmsAt(f); if (r < best.rms) best = { fov: f, rms: r }; }
+    if (!isFinite(best.rms)) return null;
+    for (let f = best.fov - 3; f <= best.fov + 3; f += 0.5) { const r = rmsAt(f); if (r < best.rms) best = { fov: f, rms: r }; }
+    const side = Math.min(rmsAt(best.fov - 10), rmsAt(best.fov + 10));
+    const gain = side / Math.max(0.05, best.rms);
+    if (best.rms > 2.5 || gain < 2.5 || best.fov <= 45 || best.fov >= 111) return null;
+    return { fov: best.fov, rms: best.rms, gain };
+  }
+
+  const Markers = { DICT, cells, svg, detect, solve, estimateFov, refinePose, markerFrame, markerCornersWorld, rot, rotAngle, expRot };
   if (typeof module !== 'undefined' && module.exports) module.exports = Markers;
   else root.Markers = Markers;
 })(typeof window !== 'undefined' ? window : globalThis);

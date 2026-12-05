@@ -16,7 +16,7 @@ Phones join by opening a link, with no app install.
 
 ```bash
 cd eye
-node server.js          # Node 18+; no npm install needed
+node server.js          # Node 18+ (22+ for the scripts and tests); no npm install needed
 ```
 
 1. Open the **dashboard** on the computer: http://localhost:8080
@@ -31,6 +31,51 @@ with no certificate warning. ngrok shows a "Visit Site" page once per phone; tap
 phones on different networks may not connect without a TURN server; detection, tracking and x-ray all go through the hub and work.)
 
 **Simulation is OFF by default**; the dashboard shows only real phones. Turn it on with the *Simulation* button to test with virtual cameras.
+
+## Server detection (recommended) and testing on the GPU laptop
+
+Phones send camera frames to the hub over their WebSocket; the hub passes them to `gpu_worker.py`, which runs
+YOLO pose on every frame and YOLO segmentation (body outline) on every 3rd frame per camera. Frames from all
+cameras are processed together in one batch, and a camera's older frame is dropped when a newer one arrives.
+If the worker is off, phones fall back to in-browser detection (below).
+
+| Machine | Detector runs on |
+|---|---|
+| NVIDIA GPU (Windows / Linux) | CUDA, half precision, TensorRT engines if built |
+| Mac with Apple silicon | Apple GPU (MPS) |
+| anything else | CPU (slow) |
+
+**One-command setup on the GPU laptop** (after `git pull`):
+
+```bash
+bash scripts/setup_gpu.sh                                   # Linux
+powershell -ExecutionPolicy Bypass -File scripts\setup_gpu.ps1   # Windows
+```
+
+It creates `.venv`, installs PyTorch with CUDA, checks the GPU, builds TensorRT engines and runs the tests.
+
+**Measure it** (hub running in another terminal; needs Node 22+):
+
+```bash
+node scripts/bench.js --cams 4 --secs 20      # 4 virtual cameras through the real path; prints p50/p95 per stage
+```
+
+The dashboard's **Latency** page shows the same numbers live for real phones, including
+**e2e**: a person captured by one camera → shown on another phone.
+
+**Record and replay**: press **Record session** on the dashboard (or start with `EYE_RECORD=1`). Everything the
+cameras send is saved to `data/sessions/<time>/`, frames included. Replay it later with no phones:
+
+```bash
+node scripts/replay.js data/sessions/<time> --loop      # re-sends poses + detections with the original timing
+node scripts/bench.js --session data/sessions/<time>    # benchmark detection on the recorded frames
+```
+
+Worker settings (environment): `EYE_DEVICE` (cuda / mps / cpu), `EYE_IMGSZ` (640), `EYE_SEG_EVERY` (auto: a real mask every frame on NVIDIA, every 2nd on Apple GPU, every 3rd on CPU), `EYE_RETINA` (auto: full-resolution masks on NVIDIA), `EYE_OUTLINE_PTS` (64),
+`EYE_MAX_BATCH` (8), `EYE_YOLO_POSE`, `EYE_YOLO_SEG`. Hub: `EYE_GPU=0` (no worker), `EYE_NGROK=0`, `EYE_SIM=1`, `EYE_RECORD=1`.
+
+Tests: `npm test` (Node) and `.venv/bin/python test/worker_test.py` (worker logic, no GPU needed).
+The plan for the remaining work is in [PLAN.md](PLAN.md).
 
 ## Auto-calibrate: no markers, no tape (recommended first)
 
@@ -90,9 +135,13 @@ Skeleton and outline are normalised and shared through the hub, so another phone
 ## Files
 
 ```
-server.js            HTTPS/HTTP + WebSocket hub, WebRTC signalling, layout, fusion broadcast (15 Hz)
-lib/ws.js            dependency-free WebSocket server
-lib/fusion.js        multi-camera track fusion
+server.js            HTTPS/HTTP + WebSocket hub, frames → detector, WebRTC signalling, layout, world broadcast (on arrival, ≤ 30 Hz)
+gpu_worker.py        detection worker: batched YOLO pose + segmentation (CUDA / Apple GPU / CPU)
+lib/ws.js            dependency-free WebSocket server (text + binary)
+lib/fusion.js        multi-camera track fusion (tentative → confirmed → coasting "last seen" → lost)
+lib/stats.js         rolling latency percentiles (/api/stats, dashboard panel)
+lib/recorder.js      session recording to data/sessions/
+scripts/             bench.js, replay.js, build_engines.py, setup_gpu.sh / .ps1
 lib/autocal.js       walk-around auto-calibration solver
 public/js/autocal.js     per-phone auto-calibration (height, level frame, footsteps)
 public/camera.html   phone page (video mode + AR mode)
@@ -117,3 +166,21 @@ test/                    node test/geom.test.js ; node test/markers.test.js
   drifts until the next marker is seen.
 - Shapes are drawn on a camera-facing "billboard" at the person's 3D position, not as a full 3D body mesh.
 - Detection speed depends on the phone (roughly 8–20 fps on recent phones).
+
+## Shared-map accuracy, team positions and access (0.7)
+
+- **Join token.** The QR code and the links printed at start contain `?k=<token>`. Phones and remote dashboards need it; the
+  hub computer itself does not. The token is kept in `data/token.txt`; set `EYE_TOKEN` to choose one, `EYE_OPEN=1` to turn it off.
+- **Anchors.** A camera that sees a printed marker, was calibrated on floor points, or has **Fixed camera** switched on (⚙︎ on the
+  phone) is an anchor: it defines the map and is never moved. Use at least one.
+- **AR phones align themselves.** Start AR mode and walk through the view of any camera already on the map. The hub matches the
+  phone's own motion to the person that camera sees ("mutual sighting") and aligns it in a few seconds. No marker needed.
+- **Drift is corrected all the time.** Once a second the hub compares where different cameras put the same person and sends
+  small corrections to non-anchor cameras. The phone's status line counts them.
+- **Team positions.** Every aligned AR phone reports where its wearer is, so teammates are drawn through walls even when no
+  camera sees them (label `TEAM <name>`). Turn off "I carry this phone" in ⚙︎ for an AR phone on a stand.
+- **Lens angle.** With two markers in view the phone measures its real lens angle and stops using the 68° guess.
+- **Walk-around calibration** accepts several people walking, solves all cameras together and applies itself when stable.
+- **Health:** `GET /health`. The detection worker is restarted automatically if it stops.
+
+New files: `lib/align.js` (alignment solver), `test/align.test.js`. Licence note: the detector uses Ultralytics YOLO (AGPL-3.0).

@@ -12,9 +12,9 @@
   #grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 10px; }
   .v { position: relative; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: #000; }
   .v canvas { width: 100%; display: block; }
-  .v .cap { position: absolute; left: 8px; top: 8px; font: 700 12px ui-monospace, monospace; background: #000a; padding: 3px 7px; border-radius: 4px; }
+  .v .cap { position: absolute; left: 8px; top: 8px; font: 600 12px var(--font-mono); background: #0b0e15cc; padding: 4px 8px; border-radius: 6px; }
   .v.you { border-color: var(--yel); }
-  #top { width: 100%; display: block; background: #0d0f13; border-radius: 10px; border: 1px solid var(--line); }
+  #top { width: 100%; display: block; background: var(--map-bg); border-radius: 12px; border: 1px solid var(--line); }
   kbd { font: 11px ui-monospace; border: 1px solid #444; border-radius: 4px; padding: 1px 5px; }
 </style>
 </head>
@@ -30,7 +30,7 @@
 </header>
 <div class="muted small" style="margin-bottom:8px">You are <b style="color:var(--yel)">HELMET</b>: <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> move · <kbd>←</kbd><kbd>→</kbd> turn head · its pose is re-estimated every frame (like the helmet's SLAM). Click a yellow ghost to open the camera that sees it.</div>
 <div id="grid"></div>
-<h3 class="muted small" style="margin:14px 0 6px;letter-spacing:1.5px">GROUND TRUTH (top view — not shared with the cameras)</h3>
+<h3 class="muted small" style="margin:16px 0 8px;font-weight:500">Ground truth — top view, not shared with the cameras</h3>
 <canvas id="top" height="300"></canvas>
 
 <script src="/js/geom.js"></script>
@@ -341,10 +341,11 @@ function frame(now) {
     if (c.you) c.frameImg = c.ctx.getImageData(0, 0, VW, VH); // what the helmet camera "sees" (before the HUD)
     const lw = 2.2;
     if (c.you && c.mkDets && now - c.mkT < 300) HUD.drawMarkers(c.ctx, c.mkDets, 1.6);
-    HUD.tagLocal(c.dets, c.client.world);
+    const pw = c.client.predictedWorld();
+    HUD.tagLocal(c.dets, pw);
     HUD.drawLocal(c.ctx, c.dets, lw);
-    c.hits = HUD.drawGhosts(c.ctx, c.est, c.client.world, c.id, lw, now);
-    HUD.drawMinimap(c.ctx, c.est, c.client.world, { points: [], walls, markers: simMarkers }, c.id, VW - 190, VH - 190, 180, 1.6);
+    c.hits = HUD.drawGhosts(c.ctx, c.est, pw, c.id, lw, now);
+    HUD.drawMinimap(c.ctx, c.est, pw, { points: [], walls, markers: simMarkers }, c.id, VW - 190, VH - 190, 180, 1.6);
     if (c.you) {
       const age = c.fixT ? (now - c.fixT) / 1000 : 99;
       const err = c.est ? Math.hypot(c.est.C[0] - c.C[0], c.est.C[1] - c.C[1], c.est.C[2] - c.C[2]) : NaN;
@@ -362,7 +363,7 @@ cams[0].client.on('sim-off', () => {
   paused = true;
   const d = document.createElement('div'); d.id = 'simOff';
   d.style.cssText = 'position:fixed;inset:0;background:#000d;display:flex;align-items:center;justify-content:center;z-index:50;font:16px system-ui;color:#eee;text-align:center';
-  d.innerHTML = '<div><div class="logo" style="margin-bottom:12px">EYE<span>·</span>SIM</div>Simulation is <b>OFF</b> — only real cameras are connected.<br><br>Turn it on from the dashboard (<b>Simulation: OFF</b> button), then <button class="btn" onclick="location.reload()">Reload</button></div>';
+  d.innerHTML = '<div><div class="logo" style="margin-bottom:12px">EYE<span>·</span>SIM</div>Simulation is <b>OFF</b> — only real cameras are connected.<br><br>Turn it on from the dashboard (<b>Simulation off</b> button, top right), then <button class="btn" onclick="location.reload()">Reload</button></div>';
   document.body.appendChild(d);
   cams.forEach(c => { c.client.stopped = true; try { c.client.ws.close(); } catch (e) {} });
 });
