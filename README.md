@@ -1,238 +1,282 @@
-# EYE · Multi-Camera 3D Tracking & Spatial X-Ray Visualization
+# EYE
 
-> **Zero-dependency Node.js hub + batched GPU vision & monocular RGB-D loop-closure pipeline that fuses phones and fixed cameras into a shared 3D world with see-through-walls skeletal X-ray overlays.**
+**See where people are, even when a wall is in the way, using ordinary phones.**
 
-Inspired by Anduril’s EagleEye spatial situational awareness concept, EYE connects any mix of Android WebXR phones, iOS devices, and fixed cameras in a standard mobile browser — **no native app installation required**. Any person observed by *any* camera on the network is projected into **every** camera’s view in real time as a yellow outline with pose keypoints, showing hidden people behind walls or outside your field of view with bearing indicators and one-tap live video peek.
+EYE connects phones and fixed cameras in one shared 3D map. When any camera sees a person, every other phone draws that person's outline at the right place in its own view, including behind walls. All processing runs on one computer you control. Phones need only a web browser: no app and no LiDAR.
 
----
+> **Status: working prototype.** Accuracy has been measured on real recorded pictures with simulated phone drift, not yet with real phones in a building. See [Accuracy](#accuracy).
 
-## Architecture Overview
+## Contents
+
+- [Features](#features)
+- [How it works](#how-it-works)
+- [Requirements](#requirements)
+- [Quick start](#quick-start)
+- [Setting up a space](#setting-up-a-space)
+- [Accuracy](#accuracy)
+- [Configuration](#configuration)
+- [Testing and benchmarks](#testing-and-benchmarks)
+- [Project structure](#project-structure)
+- [Limitations](#limitations)
+- [Privacy and responsible use](#privacy-and-responsible-use)
+- [License](#license)
+
+## Features
+
+- **Shared x-ray view.** People appear as outlines and skeletons on every connected phone, with direction indicators for anyone outside the view.
+- **Markerless tracking on Android.** Phones track their position with ARCore through the browser (WebXR).
+- **Room scan.** Walk through the rooms once with one AR phone. Other cameras can then find their position from a single picture, and AR phones keep correcting their drift.
+- **Self-placing markers.** Printed markers can go anywhere. The hub works out where they are when an AR phone walks past.
+- **3D skeletons.** When several cameras see the same person, their joints are triangulated in 3D.
+- **Consistent identities.** People keep their number when they turn away or are briefly hidden. Matching by appearance is optional and needs a Re-ID model.
+- **Built-in accuracy check.** Phones aim at the same spot and the dashboard reports how far apart their answers are. No tape measure needed.
+- **Live dashboard.** Floor map, camera views, setup tools, delay measurements and session recording.
+- **Simulator.** Try the system with virtual cameras, without any phone.
+
+## How it works
 
 ```mermaid
 flowchart LR
-    Phones["Phones / Cameras<br/>(WebXR ARCore · Markers+IMU · Floor Cal)"]
-    Hub["Node.js Hub (server.js)<br/>HTTP/HTTPS · Binary WS · WebRTC Signaling"]
-    Worker["GPU Worker (gpu_worker.py)<br/>RF-DETR-Seg outlines · YOLO26 pose<br/>Room scan · Depth Anything V2 · Re-ID"]
-    SLAM["Online Loop Closure (online_slam.py)<br/>Background ORB + Metric Depth + SQPnP"]
-    Fusion["3D Fusion & Alignment (lib/)<br/>Covariance Tracking · Autocal · 3D Triangulation"]
-    Dash["Live Dashboard (public/index.html)<br/>Top-Down Map · Feeds · Latency · Layout"]
+    Phones["Phones and cameras<br/>browser, ARCore or markers"]
+    Hub["Hub (Node.js)<br/>connections, fusion, alignment"]
+    Worker["GPU worker (Python)<br/>people, depth, room scan"]
+    Dash["Dashboard<br/>map, setup, performance"]
 
-    Phones -- "Binary JPEG + Synced Pose" --> Hub
-    Hub -- "Batched /detect + /survey" --> Worker
-    Worker <--> SLAM
-    Worker -- "Keypoints · Outlines · Re-ID · PoseFix" --> Hub
-    Hub --> Fusion
-    Fusion -- "Fused 3D Tracks + World State (≤ 30 Hz)" --> Phones
-    Fusion --> Dash
+    Phones -- "pictures and position" --> Hub
+    Hub -- "pictures" --> Worker
+    Worker -- "outlines, joints, position fixes" --> Hub
+    Hub -- "shared 3D people" --> Phones
+    Hub --> Dash
 ```
 
-1. **Pose & Localization:** Phones determine 6-DoF camera pose `(K, R, C)` in the shared world using WebXR ARCore (`public/js/xr.js`), EYE fiducial markers + IMU (`public/js/markers.js`, `public/js/tracker.js`), walk-around auto-calibration (`lib/autocal.js`), a room scan (`room_map.py`, `survey.py`), or online RGB-D loop closure (`online_slam.py`).
-2. **Batched Vision & Depth (`gpu_worker.py`):** Live frames are batched across connected cameras (stale frames dropped per camera) and processed with RF-DETR-Seg (body outlines), YOLO26m-pose (skeletons), Depth Anything V2 Metric Indoor, BoT-SORT optical-flow Camera Motion Compensation (CMC), and optional ONNX OSNet appearance Re-ID.
-3. **Spatial Fusion (`lib/fusion.js`):** Range estimation blends foot-ray intersections, anthropometric stature priors, binocular/hardware depth, metric neural depth, and handheld parallax triangulation (`public/js/parallax.js`). Confirmed tracks merge duplicate viewpoints via covariance gating and cross-camera appearance similarity.
-4. **Broadcast & X-Ray Projection (`public/js/hud.js`):** Each client re-projects shared 3D tracks and triangulated 3D skeletons (`lib/skeleton3d.js`) into its live viewfinder.
+1. **Locate each phone.** ARCore, printed markers, the room scan or a calibration walk gives each camera's position and direction in the shared map.
+2. **Find people.** The GPU worker detects outlines (RF-DETR-Seg) and joints (YOLO26 pose), and estimates depth (Depth Anything V2).
+3. **Combine the views.** The hub merges what all cameras see into one set of people in 3D.
+4. **Draw the overlay.** Each phone projects those people into its own live view.
 
----
+**Positioning without LiDAR.** The room scan matches learned image features (ALIKED and LightGlue) and refines all scan pictures together. A walking phone is then placed from its last eight pictures and its own motion between them, solved in one step. The approach builds on [LaMAR](https://arxiv.org/abs/2210.10770), [SplatTether](https://arxiv.org/abs/2611.35452) and [Keystone](https://arxiv.org/abs/2611.39121). [PLAN.md](PLAN.md) records what was tried and why.
 
-## Key Capabilities
+## Requirements
 
-- **Instant Mobile Access (No App Install):** Scan the QR code generated by the hub; supports automated **ngrok** HTTPS tunneling for WebXR camera access across any Wi-Fi or cellular network.
-- **Anti-Drift Single-Phone AR Localization:**
-  - **ZUPT & Rotation-Drift Guard (`RD-VIO`):** Suppresses handheld IMU/VIO jitter when stationary or wrist-panning (`public/js/xr.js`).
-  - **Online RGB-D Loop Closure (`OnlineAnchor`):** Extracts masked static background ORB features lifted into 3D with `Depth Anything V2 Metric Indoor` and solves `SOLVEPNP_SQPNP` against earlier keyframes to smoothly correct accumulated ARCore drift (`online_slam.py`).
-- **Outlines and skeletons:** on an NVIDIA GPU the worker uses RF-DETR-Seg (medium) for outlines and `yolo26m-pose.pt` for skeletons. A skeleton, outline and depth check (`valid_human_pose`) ignores jackets on chairs and flat pictures.
-- **Re-Identification & Persistent Memory:** Combines optical-flow CMC, `OSNet-x0.25` ONNX embeddings (`reid.onnx`), `45 s` dormant camera recovery, and a `60 s` hub gallery to preserve consistent `Person N` IDs across occlusions and turn-aways.
-- **Markers that place themselves:** stick printed markers anywhere and walk past them with one AR phone; the hub works out where they are (`lib/marker_map.js`). No measuring.
-- **Room scan:** walk through the rooms once with an AR phone. After that any phone finds itself from one picture (ALIKED + LightGlue + bundle adjustment). A walking phone is placed from its last 8 pictures and its own motion between them, solved together (`seqloc.py`).
-- **Accuracy check without a tape measure:** phones aim at the same spot from a few places and the dashboard shows how far off the x-ray is (`lib/aim_test.js`).
-- **Multi-Floor Support & 3D Skeletons:** Assign floor levels (`z` heights) and triangulate multi-view skeletons in true 3D (`3D from N cameras`).
-- **Offline Browser Fallback:** If the Python worker is disabled (`EYE_GPU=0`) or unreachable, phones fall back cleanly to on-device TensorFlow.js (`MoveNet` + `BodyPix` + `COCO-SSD`).
+| Component | Requirement |
+|---|---|
+| Hub | Node.js 18 or newer (22 or newer for the scripts). No npm packages needed. |
+| GPU worker | Python with the packages in [requirements.txt](requirements.txt). An NVIDIA GPU is recommended; development uses an RTX 4060 Laptop with 8 GB. |
+| AR phones | Android with ARCore and Chrome, over HTTPS |
+| Other phones | Any modern mobile browser, including Safari on iOS, using markers and motion sensors |
 
----
+Without an NVIDIA GPU the worker runs on Apple Silicon or the CPU with lighter models. Without the worker, phones detect people themselves in the browser, with reduced features.
 
-## How accurate is it?
+## Quick start
 
-**Nothing below was measured with real phones yet.** Run the *Accuracy check* on the Setup page (Accuracy) to get the number for your phones and rooms.
-
-| What | Result | Measured on |
-|---|---|---|
-| Walking phone that finds itself from the room scan: its position | middle 2.0 cm, 95% within 4.1 cm, worst 5 cm (before: 2.9 / 5.6 / 7) | real recorded pictures (TUM RGB-D), **simulated** ARCore drift, real hub, worker and phone page (`scripts/e2e.js`), errors inside the map |
-| Where it draws a point 4 m ahead (position and direction together) | middle 2.8 cm, 95% within 6.1 cm, worst 7 cm (before: 6.0 / 11.4 / 13) | same run |
-| The same phone placed only once, no corrections | middle 15–16 cm, worst 27 cm | same kind of run |
-| Room scan after a long walk (4 times the drift: the scan walk ends up to 25 cm off) | map 1.5 cm off in the middle, worst 5 cm (before: 7 cm, worst 14) | same pictures, drift simulated (`scripts/bench_track.py drift=4`) |
-| Room scan, one picture | 57 of 60 found, middle 1.8 cm, worst 10 cm (SIFT, earlier run: 24 of 60) | real recorded pictures (`scripts/bench_reloc.py`) |
-| Self-placed markers | 10.7 cm after one walk, 7.2 cm there and back, 3.7 cm with three phones | simulation only |
-| People missed by the outline model | 41 of 456 (before, with YOLO11s: 121) | COCO pictures (`scripts/bench_worker.py`) |
-| False people | 9 in pictures with people (before: 4), 5 in empty rooms (before: 9) | same pictures |
-
-"Inside the map" means: the map as a whole is laid over the motion-capture lab first. All phones share the map, so an error that moves the whole map does not move an outline. The end-to-end run plays in real time; its numbers are only good while nothing else uses the graphics card (it warns you).
-
-For the best result: put markers on both sides of each wall and next to doors, walk past them **there and back**, and scan every room. The accuracy check cannot see an error that shifts or scales the whole map; compare one known distance if that matters.
-
----
-
-## Quick Start
-
-### 1. Clone & Start the Hub
-
-The Node.js server requires **Node 18+** (`>= 22` recommended for CLI tools) and has **zero npm runtime dependencies**:
+**1. Get the code**
 
 ```bash
 git clone https://github.com/Cxen77/phantom-xray.git
 cd phantom-xray
-node server.js
 ```
 
-* **Local Dashboard:** `http://localhost:8080` (configurable via `HTTP_PORT`, e.g. `HTTP_PORT=8081`)
-* **LAN Camera Link:** Printed in the terminal with your join token (`https://<hub-ip>:8443/c?k=<token>`)
-* **Public HTTPS via ngrok (Recommended for Android WebXR):** Install `ngrok` once and authenticate (`ngrok config add-authtoken <token>`). The hub launches the tunnel automatically and embeds the public URL into the dashboard QR code.
-* **Built-in Simulator:** Enable **Simulation** on the dashboard (or open `http://localhost:8080/sim`) to test 3 virtual cameras (helmet, corner, drone) with zero phones attached.
-
-### 2. Enable GPU Detection, Metric Depth & Re-ID (Recommended)
-
-Run the one-command environment bootstrap to create `.venv`, install PyTorch + Ultralytics + OpenCV, download models into `data/models/`, export TensorRT engines (optional), and verify the worker suite:
+**2. Install the GPU worker** (recommended). This creates `.venv`, installs the packages and downloads the models.
 
 ```bash
-# Linux / macOS
+# Linux and macOS
 bash scripts/setup_gpu.sh
+```
 
-# Windows PowerShell
+```powershell
+# Windows
 powershell -ExecutionPolicy Bypass -File scripts\setup_gpu.ps1
 ```
 
-| Hardware | Execution Mode |
+**3. Start the hub.** It starts the GPU worker automatically.
+
+```bash
+node server.js
+```
+
+**4. Open the dashboard** at <http://localhost:8080> and choose **Add phone** to show the QR code. On the phone, choose **Start AR mode** to walk around, or **Start as fixed camera** for a phone on a stand.
+
+To try it without phones, turn on **Simulation** in the dashboard menu, or open <http://localhost:8080/sim>.
+
+### HTTPS for phones
+
+Mobile browsers allow camera access only over HTTPS. There are two ways to provide it:
+
+- **ngrok (simplest).** Install [ngrok](https://ngrok.com) and sign in once with `ngrok config add-authtoken <token>`. The hub opens the tunnel and puts its address in the QR code. Traffic then passes through ngrok.
+- **Local network only.** Create a certificate with [`scripts/make_certs.sh`](scripts/make_certs.sh) and use the `https://<hub-ip>:8443` link printed in the terminal. Set `EYE_NGROK=0` to keep the tunnel off.
+
+## Setting up a space
+
+All tools are on the dashboard's **Setup** page.
+
+| Method | Best for | What to do |
+|---|---|---|
+| **Markers** | Any phone, including iOS | Print the markers, put them up, and walk past them with an AR phone |
+| **Room scan** | AR phones and fixed cameras | Walk slowly through every room once with an AR phone, pointing it at the walls |
+| **Auto-calibrate** | Several cameras with overlapping views | One or more people walk through the views for 30 to 60 seconds |
+| **Floor points** | Cameras on tripods | Tap four or more measured points on the floor |
+
+For the best result:
+
+1. Put markers on both sides of each wall and next to doors, and walk past them **there and back**.
+2. Scan every room you want to use.
+3. Run the **Accuracy** check and note the result.
+
+The accuracy check cannot detect an error that moves or scales the whole map. If that matters, compare one known distance.
+
+## Accuracy
+
+**These figures do not come from real phones.** They use real pictures and motion-capture ground truth from the TUM RGB-D recordings, with ARCore drift simulated. Expect different values in your building, and use the built-in accuracy check to measure them.
+
+### Phone position
+
+| Measurement | Median | 95% within | Worst | Source |
+|---|---|---|---|---|
+| Position of a walking phone | 2.0 cm | 4.1 cm | 5 cm | `scripts/e2e.js` |
+| Position of a point 4 m ahead, where an outline is drawn | 2.8 cm | 6.1 cm | 7 cm | `scripts/e2e.js` |
+| The same phone without corrections | 15 to 16 cm | 26 cm | 27 cm | `scripts/e2e.js` |
+| Room scan with four times the usual drift | 1.5 cm | not measured | 5 cm | `scripts/bench_track.py` |
+| One picture on its own (57 of 60 located) | 1.8 cm | not measured | 10 cm | `scripts/bench_reloc.py` |
+
+The end-to-end figures come from a single run on an otherwise idle computer; repeated runs differ by one to two centimetres. Errors are measured inside the shared map, because an error that moves the whole map affects all phones equally.
+
+Self-placed markers have only been tested in simulation: 10.7 cm after one walk, 7.2 cm there and back, and 3.7 cm with three phones.
+
+### Person detection
+
+| Measurement | Result |
 |---|---|
-| **NVIDIA GPU (Windows/Linux)** | CUDA FP16 (or TensorRT `.engine` when present), segmentation every frame (`EYE_SEG_EVERY=auto`), retina masks, Depth Anything V2 enabled |
-| **Apple Silicon (Mac)** | Metal Performance Shaders (`MPS`) |
-| **CPU-only / No Python Worker** | CPU fallback or automatic browser-side TensorFlow.js inference |
+| People missed | 41 of 456 |
+| False detections in pictures with people | 9 |
+| False detections in pictures of empty rooms | 5 |
 
----
+Measured on COCO pictures with `scripts/bench_worker.py`.
 
-## Camera Calibration & Tracking Modes
+## Configuration
 
-Choose whichever alignment workflow fits your deployment:
+Settings are environment variables. All are optional.
 
-| Mode | Devices | Setup | Accuracy & Behavior |
-|---|---|---|---|
-| **AR Mode + Online Loop Closure** | Android Chrome (ARCore WebXR over HTTPS) | Tap **Start AR mode** (`camera-access` + `depth-sensing`) | Markerless 6-DoF tracking; auto-places first phone at `(0, 0)`, aligns multi-phone teams via mutual sightings, and corrects VIO drift with online RGB-D keyframes. |
-| **Room scan** | Any camera / phone after 1 AR walk | Dashboard → Setup → **Room scan** | Walk through the rooms once with an AR phone. Other phones then find themselves from one picture, and AR phones keep correcting their drift. |
-| **Walk-Around Auto-Calibrate** | Fixed / handheld cameras | Dashboard → **Auto-calibrate** | One or more people walk through shared camera views for 30–60 s; RANSAC + 2D similarity chaining aligns all cameras and heights. |
-| **EYE Markers + IMU** | All phones (incl. iOS Safari) | Dashboard → **Tracking markers** → Print | Markers place themselves when an AR phone walks past. Every later sighting puts a phone back on the map; the motion sensor bridges the time between sightings. |
-| **Floor Calibration** | Fixed tripods | Tap 4+ measured floor points `(x, y)` | Homography calibration for stationary setups (~5–15 cm); IMU allows panning. |
-
----
-
-## Configuration (Environment Variables)
-
-### Hub (`server.js`)
+### Hub
 
 | Variable | Default | Description |
 |---|---|---|
-| `HTTP_PORT` / `HTTPS_PORT` | `8080` / `8443` | HTTP dashboard & HTTPS camera listener ports |
-| `EYE_GPU` | enabled | Set `0` to disable spawning the Python `gpu_worker.py` subprocess |
-| `EYE_GPU_PORT` | `8765` | Local port for worker HTTP calls (`/detect`, `/reloc`, `/survey/*`, `/health`) |
-| `EYE_TOKEN` / `EYE_OPEN` | auto in `data/token.txt` / `0` | Custom join token (`?k=`) or `EYE_OPEN=1` to bypass token checks |
-| `EYE_NGROK` | enabled | Set `0` to skip auto-starting `ngrok` |
-| `EYE_SIM` / `EYE_RECORD` | `0` / `0` | Start with simulator active (`1`) or session recording enabled (`1`) |
-| `EYE_LOG` | enabled | Set `0` to disable JSONL diagnostic telemetry in `data/logs/eye.log.jsonl` |
-| `EYE_CERT` / `EYE_KEY` | `certs/` | Custom TLS certificate & private key paths (see `scripts/make_certs.sh`) |
-| `EYE_DATA` | `data/` | Folder for the layout, room scan, logs and recordings |
+| `HTTP_PORT`, `HTTPS_PORT` | `8080`, `8443` | Dashboard and camera ports |
+| `EYE_GPU` | on | `0` runs without the Python worker |
+| `EYE_GPU_PORT` | `8765` | Local port of the worker |
+| `EYE_TOKEN` | generated, stored in `data/token.txt` | Token needed to join |
+| `EYE_OPEN` | `0` | `1` lets anyone who can reach the hub join without a token |
+| `EYE_NGROK` | on | `0` keeps the ngrok tunnel off |
+| `EYE_CERT`, `EYE_KEY` | files in `certs/` | TLS certificate and private key |
+| `EYE_DATA` | `data/` | Folder for the map, room scan, logs and recordings |
+| `EYE_SIM` | `0` | `1` starts with the simulator on |
+| `EYE_RECORD` | `0` | `1` records the session from the start |
+| `EYE_LOG` | on | `0` turns off the diagnostic log |
 
-### GPU Worker & Visual SLAM (`gpu_worker.py`, `survey.py`)
+<details>
+<summary><strong>GPU worker</strong></summary>
 
 | Variable | Default | Description |
 |---|---|---|
-| `EYE_DEVICE` | `auto` | Force `cuda`, `mps`, or `cpu` |
-| `EYE_YOLO_POSE` | auto (`yolo26m-pose.pt` on CUDA, else `yolo11n-pose.pt`) | Override YOLO pose weights |
-| `EYE_SEG_MODEL` | `auto` (RF-DETR-Seg medium on CUDA, else YOLO) | `yolo`, or the name or folder of another RF-DETR-Seg size |
-| `EYE_YOLO_SEG` | `data/models/yolo11s-seg.pt` | YOLO outline weights; setting this also selects YOLO for outlines |
-| `EYE_IMGSZ` / `EYE_MAX_BATCH` | `640` / `8` | Inference resolution & max batched cameras per step |
-| `EYE_SEG_EVERY` / `EYE_RETINA` | `auto` / `auto` | Segmentation interval (`1` on CUDA) & high-res contour masks |
-| `EYE_OUTLINE_PTS` | `64` | Polygon vertex budget per silhouette |
-| `EYE_DEPTH` / `EYE_DEPTH_H` | `auto` / `392` | Enable/disable neural metric depth & input height (multiple of `14`) |
-| `EYE_DEPTH_MODEL` / `EYE_DEPTH_EVERY` | `Depth-Anything-V2-Metric-Indoor-Small-hf` / `1` | Metric depth HuggingFace ID & frame interval |
-| `EYE_REID` / `EYE_REID_EVERY` | `data/models/reid.onnx` / `4` | ONNX person Re-ID embedding path & recomputation cadence |
-| `EYE_SURVEY_FEATURES` | `auto` | Room scan features: `auto` (learned matching on a GPU, else SIFT), `room`, `sift` or `disk` |
+| `EYE_DEVICE` | `auto` | `cuda`, `mps` or `cpu` |
+| `EYE_SEG_MODEL` | `auto` | Outline model: RF-DETR-Seg medium on CUDA, otherwise YOLO. Accepts `yolo` or another RF-DETR-Seg name or folder |
+| `EYE_YOLO_SEG` | `data/models/yolo11s-seg.pt` | YOLO outline weights; setting this also selects YOLO |
+| `EYE_YOLO_POSE` | `yolo26m-pose.pt` on CUDA, otherwise `yolo11n-pose.pt` | Skeleton weights |
+| `EYE_IMGSZ` | `640` | Picture size for detection |
+| `EYE_MAX_BATCH` | `8` | Most cameras processed in one step |
+| `EYE_SEG_EVERY` | `auto` | Compute outlines every N frames (every frame on CUDA) |
+| `EYE_RETINA` | `auto` | High-resolution outlines |
+| `EYE_OUTLINE_PTS` | `64` | Most points per outline |
+| `EYE_DEPTH` | `auto` | Depth estimation on or off |
+| `EYE_DEPTH_MODEL` | `Depth-Anything-V2-Metric-Indoor-Small-hf` | Depth model |
+| `EYE_DEPTH_H` | `392` | Picture height for depth, a multiple of 14 |
+| `EYE_DEPTH_EVERY` | `1` | Compute depth every N frames |
+| `EYE_REID` | `data/models/reid.onnx` | Appearance model (optional) |
+| `EYE_REID_EVERY` | `4` | Compute appearance every N frames |
+| `EYE_SURVEY_FEATURES` | `auto` | Room scan matching: `room` (learned, needs a GPU), `sift` or `disk` |
 
----
+</details>
 
-## Testing, Benchmarking & Diagnostics
+### Endpoints
 
-### Run All Verification Suites
+| Endpoint | Content |
+|---|---|
+| `GET /health` | Models, GPU status and uptime |
+| `GET /api/stats` | Delay from camera to display |
+| `GET /api/logs` | Recent diagnostic log entries |
+
+## Testing and benchmarks
+
+The commands below use Linux and macOS paths. On Windows, replace `.venv/bin/python` with `.venv\Scripts\python.exe`.
 
 ```bash
-# Node.js geometry, markers, autocal, fusion/drift guards, alignment, 3D skeleton, and hub tests
-npm test
+npm test                                    # hub, geometry, markers, fusion and alignment
 
-# Python worker tests (batching, masks, cloth filtering, OSNet Re-ID, OnlineAnchor RGB-D loop closure)
-.venv/bin/python test/worker_test.py       # Windows: .venv\Scripts\python.exe test\worker_test.py
-
-# Visual survey mapping & SQPnP relocalization tests
-.venv/bin/python test/survey_test.py       # Windows: .venv\Scripts\python.exe test\survey_test.py
-.venv/bin/python test/survey_test.py room  # the same with learned matching (needs the GPU)
-.venv/bin/python test/motion_proof_test.py
-.venv/bin/python test/seqloc_test.py       # solving the last pictures together, drift of the scan walk (no GPU)
-
-# The whole chain on a real recording: real phone page, hub and worker, simulated ARCore drift (about 1.5 minutes)
-node scripts/e2e.js data/bench/tum
-
-# How exactly a walking phone knows its place, without the hub (about 1 minute; drift=4: long scan walk, swap: other recording as map)
-.venv/bin/python scripts/bench_track.py data/bench/tum
+.venv/bin/python test/worker_test.py        # detection worker
+.venv/bin/python test/motion_proof_test.py  # drift detection
+.venv/bin/python test/seqloc_test.py        # positioning from several pictures
+.venv/bin/python test/survey_test.py        # room scan on the CPU
+.venv/bin/python test/survey_test.py room   # room scan with learned matching (GPU)
 ```
 
-### Performance Benchmarks & Session Replay
+**Delay and replay.** The hub must be running.
 
 ```bash
-# Measure per-stage p50/p95 latency across 4 virtual cameras (with hub running)
 node scripts/bench.js --cams 4 --secs 20
-
-# Record via Dashboard ("Record session") or EYE_RECORD=1, then replay offline
 node scripts/replay.js data/sessions/<timestamp> --loop
-node scripts/bench.js --session data/sessions/<timestamp>
 ```
 
-### Runtime Endpoints
+**Positioning accuracy.** Download the `freiburg1_desk` and `freiburg1_desk2` sequences from the [TUM RGB-D dataset](https://cvg.cit.tum.de/data/datasets/rgbd-dataset) and unpack them as `data/bench/tum/fr1_desk/rgbd_dataset_freiburg1_desk` and `data/bench/tum/fr1_desk2/rgbd_dataset_freiburg1_desk2`.
 
-- **`GET /health`** (hub & `:8765/health` worker): loaded models, CUDA/Re-ID/depth status, uptime, frame/drop counters.
-- **`GET /api/stats`**: rolling capture-to-render `p50` / `p95` / `max` latency metrics.
-- **`GET /api/logs`**: structured runtime telemetry buffer (`eye.log.jsonl`).
+```bash
+node scripts/e2e.js data/bench/tum                             # whole system, simulated ARCore drift
+.venv/bin/python scripts/bench_track.py data/bench/tum         # walking phone; add drift=4 for a long scan walk
+.venv/bin/python scripts/bench_reloc.py data/bench/tum room    # single pictures
+```
 
----
+The end-to-end run plays in real time. Close other programs that use the graphics card first, or the results will look worse than they are.
 
-## Project Structure
+## Project structure
 
 ```text
-├── server.js                  # HTTP/HTTPS/WebSocket hub, WebRTC signaling, worker supervision
-├── gpu_worker.py              # Batched outlines (rfdetr_seg.py), YOLO pose, Depth Anything V2, BoT-SORT CMC, OSNet Re-ID
-├── online_slam.py             # OnlineAnchor: single-phone background ORB + metric depth SQPnP loop closure
-├── survey.py                  # Room scan with SIFT on the CPU (fallback)
-├── room_map.py, bundle.py     # Room scan with learned matching, and its bundle adjustment
-├── seqloc.py                  # Places a walking phone from its last pictures and its own motion together
-├── lib/
-│   ├── aim_test.js            # Accuracy check: phones aim at the same spot
-│   ├── align.js               # Mutual-sighting & drift alignment solver between AR and fixed cameras
-│   ├── autocal.js             # Multi-camera walk-around similarity RANSAC calibration
-│   ├── diaglog.js             # Persistent JSONL telemetry logger (data/logs/eye.log.jsonl)
-│   ├── fusion.js              # Multi-camera covariance tracker, 60s Re-ID gallery & duplicate merging
-│   ├── lan.js                 # Picks the Wi-Fi address for the QR code
-│   ├── marker_map.js          # Works out where the printed markers are
-│   ├── recorder.js            # Session recording to data/sessions/
-│   ├── skeleton3d.js          # Multi-view 3D keypoint triangulation
-│   ├── stats.js               # Rolling latency histograms
-│   └── ws.js                  # Zero-dependency RFC 6455 text/binary WebSocket server
-├── public/
-│   ├── index.html             # Live operator dashboard (2D floor map, camera FOV cones, feeds, latency)
-│   ├── camera.html            # Mobile viewfinder (ARCore WebXR mode + video/marker mode)
-│   ├── sim.html               # 3-camera interactive 3D simulator
-│   ├── markers.html           # Printable fiducial marker sheet generator
-│   └── js/                    # Browser geometry, markers, WebXR, parallax tracker, HUD & WS client
-├── scripts/                   # GPU setup (.sh/.ps1), TensorRT engine builder, Re-ID exporter, bench/replay
-└── test/                      # Unit & integration test suites (Node + Python)
+server.js           Hub: web server, WebSocket connections, worker supervision
+gpu_worker.py       Detection, depth, re-identification and room scan service
+rfdetr_seg.py       Outline model
+room_map.py         Room scan with learned matching
+bundle.py           Joint refinement of the scan pictures
+seqloc.py           Position of a walking phone from its last pictures
+survey.py           Room scan on the CPU (fallback)
+online_slam.py      Drift correction for a phone without a room scan
+motion_proof.py     Detects motion that ARCore reported but did not happen
+lib/                Fusion, alignment, calibration, 3D skeletons, recording
+public/             Dashboard, phone page, marker sheets, simulator
+scripts/            Setup, benchmarks, replay and model tools
+test/               Node.js and Python tests
 ```
 
----
+Further reading: [PLAN.md](PLAN.md) (development log and sources), [RESEARCH.md](RESEARCH.md) (background) and [GPU_LAPTOP_STEPS.md](GPU_LAPTOP_STEPS.md) (laptop test guide).
 
-## Known Constraints & Licensing
+## Limitations
 
-- **Mobile WebXR Requirements:** Real-time camera access inside AR requires Android Chrome over HTTPS (`ngrok` or local CA via [`scripts/make_certs.sh`](scripts/make_certs.sh)) with `camera-access` support. Safari on iOS does not expose WebXR AR and uses Markers + IMU automatically.
-- **Mesh vs. Billboard X-Ray:** Single-camera detections render camera-aligned articulated silhouettes at solved 3D coordinates; multi-camera overlaps upgrade to true triangulated 3D skeletons.
-- **Licenses:** The EYE hub, browser clients, fusion engine, and tools are licensed under the **MIT License** ([LICENSE](LICENSE)). The GPU worker downloads RF-DETR-Seg (Apache 2.0) and uses Ultralytics YOLO for skeletons (AGPL-3.0 or an Ultralytics enterprise licence): a closed or commercial product needs that licence or another pose model.
+- **No field results yet.** The system has not been measured with real phones in a real building.
+- **Someone has to see the person.** EYE shows people that at least one connected camera sees or has just seen. It does not sense through walls.
+- **iOS has no browser AR.** iPhones use markers and motion sensors, and need to see a marker regularly.
+- **Plain surfaces are difficult.** Blank walls and dark rooms give ARCore and the room scan little to work with. Markers help.
+- **One camera gives a flat outline.** A true 3D skeleton needs at least two cameras that see the person.
+
+## Privacy and responsible use
+
+EYE locates and follows people. Use it only where you are allowed to, and with the knowledge and consent of the people in view. Check the rules on video and tracking that apply to you.
+
+Detection runs on your own hub. Sessions are recorded only when you turn recording on. The map, logs and recordings stay in the `data/` folder, which is not part of the repository. Keep the join token private, because anyone who has it can connect.
+
+EYE is a research prototype. Do not rely on it for safety or in an emergency.
+
+## License
+
+EYE is released under the [MIT License](LICENSE).
+
+The models and libraries it uses have their own licenses. In particular, the skeleton model uses Ultralytics YOLO, which is AGPL-3.0 or requires a commercial license from Ultralytics. RF-DETR-Seg is Apache 2.0. Check these terms before using EYE in a closed or commercial product.
+
+## Acknowledgements
+
+EYE was inspired by the shared awareness concept of Anduril's EagleEye. It is an independent project and is not affiliated with Anduril.

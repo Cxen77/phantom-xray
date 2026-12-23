@@ -98,7 +98,7 @@ the survey map).
 - **Licence**: Ultralytics YOLO is AGPL-3.0; a closed or commercial product needs their licence or another model.
 
 ### Round 5 (2026-12-23) — accuracy without LiDAR, better models, new screens
-Built and tested on the GPU laptop (RTX 4060). **Not yet run with real phones.** Results are in the README, "How accurate is it?".
+Built and tested on the GPU laptop (RTX 4060). **Not yet run with real phones.** Results are in the README, "Accuracy".
 
 - **AR tracking**: the filter no longer removes real motion; the real lens and a measured floor are used; a phone shows its own error in cm.
 - **Markers place themselves** (`lib/marker_map.js`), no measuring.
