@@ -33,7 +33,7 @@ try:
 except Exception:
     MotionProof = None
 
-ROOT = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MODEL_DIR = os.path.join(ROOT, "data", "models")
 os.makedirs(MODEL_DIR, exist_ok=True)
 

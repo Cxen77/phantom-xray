@@ -7,7 +7,7 @@ import sys
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.join(ROOT, "worker"))
 import cv2  # noqa: E402
 import numpy as np  # noqa: E402
 import gpu_worker as W  # noqa: E402

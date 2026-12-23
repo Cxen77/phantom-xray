@@ -1,7 +1,7 @@
 {
   "name": "eye",
   "version": "0.8.0",
-  "description": "Multi-camera see-through-walls prototype (EagleEye-style): shared 3D map, phone 6-DoF tracking, yellow x-ray overlays",
+  "description": "See people through walls with ordinary phones: shared 3D map, browser AR and live outlines, without LiDAR",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",

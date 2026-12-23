@@ -71,7 +71,7 @@ function ensureCert() {
       execFileSync('openssl', base.concat(['-addext', 'subjectAltName=' + san]), { stdio: 'ignore' });
     } catch (e) {
       try { execFileSync('openssl', base, { stdio: 'ignore' }); }
-      catch (e2) { console.warn('! openssl not available — HTTPS disabled. Use a tunnel (see README).'); return null; }
+      catch (e2) { console.warn('! openssl not available — HTTPS disabled. Use a tunnel (see docs/configuration.md).'); return null; }
     }
     fs.writeFileSync(meta, ips);
   }
@@ -776,7 +776,7 @@ async function pollGpu() {
 }
 async function startGpu() {
   if (process.env.EYE_GPU === '0') { gpu.status = 'off'; return; }
-  const worker = path.join(ROOT, 'gpu_worker.py');
+  const worker = path.join(ROOT, 'worker', 'gpu_worker.py');
   if (!fs.existsSync(worker)) { gpu.status = 'missing'; return; }
   if (await pollGpu()) return; // already running externally
   const py = findPython();
@@ -791,7 +791,7 @@ async function startGpu() {
     gpu.status = 'stopped';
     const now = Date.now();
     gpu.crashes = gpu.crashes.filter(t => now - t < 120000); gpu.crashes.push(now);
-    if (gpu.crashes.length > 4) { gpu.status = 'error'; console.log('  [gpu!] detection worker keeps stopping — not restarting again. Run .venv/bin/python gpu_worker.py to see why.'); return; }
+    if (gpu.crashes.length > 4) { gpu.status = 'error'; console.log('  [gpu!] detection worker keeps stopping — not restarting again. Run .venv/bin/python worker/gpu_worker.py to see why.'); return; }
     console.log(`  [gpu!] detection worker stopped (code ${code}) — restarting in 2 s`);
     gpu.restarts++; setTimeout(startGpu, 2000);
   });

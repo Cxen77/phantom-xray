@@ -10,7 +10,7 @@ drift=4: four times the drift of one walk round the room, as after a scan of abo
 import os
 import sys
 
-sys.path[:0] = [os.path.dirname(os.path.abspath(__file__)), os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")]
+sys.path[:0] = [os.path.dirname(os.path.abspath(__file__)), os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "worker")]
 import numpy as np
 import tum
 import seqloc

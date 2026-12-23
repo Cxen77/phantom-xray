@@ -88,7 +88,7 @@ Built on the Mac and covered by simulated tests. **Not yet run with real phones 
 | Certificates | Your own certificate is used when present (`EYE_CERT`/`EYE_KEY` or `certs/custom/`); `scripts/make_certs.sh` makes one with mkcert; phones install the authority from `/ca.crt` | — |
 | Backup detector offline | `scripts/vendor_fallback.js` (run by the setup scripts) saves TensorFlow.js + the 3 models (30 MB) on the hub; phones load them from there. Also fixed: BodyPix was loaded from an address that no longer exists and under the wrong name, so the backup outline never worked | headless Chrome: all 3 models load from the hub, 0 internet requests |
 
-**Still open:** everything left is listed, step by step, in **[GPU_LAPTOP_STEPS.md](GPU_LAPTOP_STEPS.md)** (install, measure with
+**Still open:** everything left is listed, step by step, in **[the laptop test guide](laptop-test-guide.md)** (install, measure with
 phones, optional upgrades). The hardware is one NVIDIA GPU laptop and phones, so **UWB ranging (2b.7) and a native app
 (2b.8) are dropped**: phones stay in the browser (Android: AR mode in Chrome; iPhone: camera mode placed by markers or
 the survey map).
@@ -98,7 +98,7 @@ the survey map).
 - **Licence**: Ultralytics YOLO is AGPL-3.0; a closed or commercial product needs their licence or another model.
 
 ### Round 5 (2026-12-23) — accuracy without LiDAR, better models, new screens
-Built and tested on the GPU laptop (RTX 4060). **Not yet run with real phones.** Results are in the README, "Accuracy".
+Built and tested on the GPU laptop (RTX 4060). **Not yet run with real phones.** Results are in [accuracy.md](accuracy.md).
 
 - **AR tracking**: the filter no longer removes real motion; the real lens and a measured floor are used; a phone shows its own error in cm.
 - **Markers place themselves** (`lib/marker_map.js`), no measuring.
@@ -120,7 +120,7 @@ Built and measured on recordings with simulated ARCore drift. **Not yet run with
 | 3D Gaussian Splatting map | SplatTether | not tried: needs a long training step per room | no |
 | Phones finding each other by mutual sightings | Co-located Mobile AR | already there (`lib/align.js`); the paper's frames drift by 6° in the middle, the room scan is far better | as before |
 
-- **The old accuracy check was partly wrong.** The motion-capture clock of the recordings is 10–15 ms off the picture clock (`scripts/bench_clock.py`), and errors were counted in the lab's axes instead of inside the shared map. Most of the "1° direction error" came from there. Old and new numbers in the README use the same corrected check.
+- **The old accuracy check was partly wrong.** The motion-capture clock of the recordings is 10–15 ms off the picture clock (`scripts/bench_clock.py`), and errors were counted in the lab's axes instead of inside the shared map. Most of the "1° direction error" came from there. Old and new numbers use the same corrected check.
 - A phone asks for a new fix after 0.4 m instead of 0.8 m.
 
 **Next:** two or three real phones: markers there and back, scan the rooms, run the accuracy check, note the number here.
@@ -413,4 +413,4 @@ Well-known works cited from memory, not re-checked today: ByteTrack (ECCV 2022),
 OSNet (ICCV 2019), hloc (CVPR 2019), SuperPoint (2018), LightGlue (ICCV 2023), MASt3R (2024),
 MASt3R-SLAM (2025), One-Euro filter (CHI 2012), AprilTag (ICRA 2011).
 
-`RESEARCH.md` cites STARC (arXiv 2509.15507); a search today did not find it, so treat it as unconfirmed.
+`research.md` cites STARC (arXiv 2509.15507); a search today did not find it, so treat it as unconfirmed.

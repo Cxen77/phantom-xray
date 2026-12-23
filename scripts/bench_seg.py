@@ -38,7 +38,7 @@ def yolo(name):
 
 
 def rfdetr(name):
-    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "worker"))
     from rfdetr_seg import RfDetrSeg
     m = RfDetrSeg(os.path.join(WEIGHTS, name), device="cuda:0", half=True)
     return lambda img: m.people(img, conf=0.05)

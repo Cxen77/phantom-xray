@@ -18,7 +18,7 @@ port = 18990 + old
 env = dict(os.environ, EYE_GPU_PORT=str(port))
 if old:
     env.update(EYE_SEG_MODEL="yolo", EYE_YOLO_POSE=os.path.join(here, "data", "models", "yolo11m-pose.pt"))
-p = subprocess.Popen([sys.executable, os.path.join(here, "gpu_worker.py")], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+p = subprocess.Popen([sys.executable, os.path.join(here, "worker", "gpu_worker.py")], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 url = f"http://127.0.0.1:{port}"
 try:
     for _ in range(240):

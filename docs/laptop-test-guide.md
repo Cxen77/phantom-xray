@@ -73,7 +73,7 @@ Second terminal, hub still running:
 ```
 node scripts/bench.js --cams 4 --secs 20
 ```
-Copy the whole table into `RESULTS.md`. Target (PLAN.md section 3): **20 or more frames per second per camera**;
+Copy the whole table into `RESULTS.md`. Target (development-log.md section 3): **20 or more frames per second per camera**;
 the send → result time should be well under 100 ms, because the whole path to another phone must stay under 150 ms.
 If not met, run again with `--cams 2` and record both.
 
@@ -204,7 +204,7 @@ Helps when people wear similar clothes or the lighting differs between cameras.
 | Phone: "join token needed" | Use the QR code / link from the dashboard on the laptop (it contains `?k=`). |
 | Phone camera page will not open (certificate) | Do step 6, or press Advanced → Proceed. |
 | Phone: no AR button | Normal on iPhone. On Android use Chrome and install "Google Play Services for AR". |
-| Hub: `[gpu!] detection worker keeps stopping` | Stop the hub, run `PY gpu_worker.py` alone, record the error it prints. |
+| Hub: `[gpu!] detection worker keeps stopping` | Stop the hub, run `PY worker/gpu_worker.py` alone, record the error it prints. |
 | Dashboard: phones join but people do not appear on the map | The phone has no position yet: a marker in view, a survey map, a walk-around calibration (Setup → Auto-calibrate), or AR mode on Android. |
 | Everything is slow | Run step 5 again with `--cams 2`; record `nvidia-smi` while the hub runs (GPU busy %, memory). |
 | Laptop IP changed | Phones must rescan the QR code; redo step 6.2 if you made a certificate. |

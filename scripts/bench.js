@@ -110,7 +110,7 @@ async function camera(i, samples, until, out) {
   console.log(`with segmentation: ${out.frames ? (100 * out.seg / out.frames).toFixed(0) : 0}% · people per frame (p50): ${pct(out.people, 0.5)}`);
   if (out.dropped || out.timeouts || out.notReady) console.log(`dropped ${out.dropped} · timeouts ${out.timeouts} · detector not ready ${out.notReady}`);
   const perP50 = per.length ? pct(per, 0.5) : 0;
-  if (CAMS >= 4) console.log(`\ntarget (PLAN.md): ≥ 20 detections/s per camera with 4 cameras → ${perP50 >= 20 ? 'MET' : 'not met'} (${perP50.toFixed(1)}/s)`);
-  else console.log(`\n(the PLAN.md target is measured with --cams 4)`);
+  if (CAMS >= 4) console.log(`\ntarget: ≥ 20 detections/s per camera with 4 cameras → ${perP50 >= 20 ? 'MET' : 'not met'} (${perP50.toFixed(1)}/s)`);
+  else console.log(`\n(the target is measured with --cams 4)`);
   process.exit(0);
 })().catch((e) => { console.error(e.message); process.exit(1); });
