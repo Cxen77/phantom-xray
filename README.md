@@ -54,10 +54,10 @@ flowchart LR
     Hub["Hub<br/>Node.js"]
     Worker["GPU worker<br/>Python"]
 
-    Phones -- "pictures and position" --> Hub
-    Hub -- "people in 3D" --> Phones
+    Phones -- "pictures, position" --> Hub
+    Hub -- "3D people" --> Phones
     Hub -- "pictures" --> Worker
-    Worker -- "outlines, joints, position fixes" --> Hub
+    Worker -- "detections" --> Hub
 ```
 
 1. **Locate each phone** with ARCore, printed markers or the room scan.
