@@ -111,13 +111,13 @@ Record: how many phones joined, which models, and the time from scanning to the 
 ## Step 8 — Latency with people
 
 **👤 PERSON** — "Put 2–4 phones around a room, one person walks around for 1 minute."
-Then on the dashboard open **Latency** and record **capture → other phone p95** and **detections per second per
+Then on the dashboard open **Performance** and record **capture → other phone p95** and **detections per second per
 camera**. Target: under 150 ms; 20 or more per second.
 
 ## Step 9 — Calibration test
 
 **👤 PERSON**:
-1. Print a marker (dashboard → Print markers, 100% scale), stick it on a wall, enter its place in Calibration →
+1. Print a marker (dashboard → Print markers, 100% scale), stick it on a wall, enter its place in Setup →
    Tracking markers, Save.
 2. Phone A on a stand seeing the marker, settings (⚙︎) → **Fixed camera** on.
 3. Phone B (Android, Chrome) in **AR mode**, carried by a person who walks through phone A's view.
@@ -130,7 +130,7 @@ Target: under 30 cm error at 5 m (plan section 3).
 ## Step 10 — Survey map (cameras place themselves without markers)
 
 **👤 PERSON**:
-1. Phone B (AR mode, aligned from step 9) — dashboard → Calibration → **Survey map** → choose phone B → **Start walk**.
+1. Phone B (AR mode, aligned from step 9) — dashboard → Setup → **Room scan** → choose phone B → **Start walk**.
 2. Walk slowly through every room for 2–3 minutes, pointing the phone at the walls at about chest height.
 3. Press **Finish & build**. Record the "key images" and "map points" numbers shown.
 4. Take a new phone (or reload phone A with Fixed camera off) in normal camera mode, **pointed away from any marker**.
@@ -139,7 +139,7 @@ Target: under 30 cm error at 5 m (plan section 3).
 
 **If step 10.4 says nothing after 20 s** (walls too plain), try in this order and record each:
 - a. Stop the hub. Start it with weaker corners allowed: Linux `EYE_SURVEY_SIFT_CONTRAST=0.01 node server.js`,
-  Windows `$env:EYE_SURVEY_SIFT_CONTRAST="0.01"; node server.js`. Dashboard → Survey map → **Clear map**, walk again.
+  Windows `$env:EYE_SURVEY_SIFT_CONTRAST="0.01"; node server.js`. Dashboard → Setup → Room scan → **Delete scan**, walk again.
 - b. Learned features on the GPU:
   ```
   PY -m pip install kornia
@@ -158,7 +158,7 @@ the person? Rough delay? Does the dashboard People list show **3D** next to that
 
 ## Step 12 — Floors (only if the building has 2+ floors)
 
-Dashboard → Calibration → **Floors** → add each floor with its height (e.g. Ground 0, Floor 1 3.2) → Save.
+Dashboard → Setup → **Floors** → add each floor with its height (e.g. Ground 0, Floor 1 3.2) → Save.
 **👤 PERSON**: "One phone downstairs, one upstairs, a person walks on each floor." Record: does each person show the
 right floor in the People list, and does the x-ray say **"↑ 1 floor up"** / **"↓ 1 floor down"** for the other floor?
 
@@ -205,7 +205,7 @@ Helps when people wear similar clothes or the lighting differs between cameras.
 | Phone camera page will not open (certificate) | Do step 6, or press Advanced → Proceed. |
 | Phone: no AR button | Normal on iPhone. On Android use Chrome and install "Google Play Services for AR". |
 | Hub: `[gpu!] detection worker keeps stopping` | Stop the hub, run `PY gpu_worker.py` alone, record the error it prints. |
-| Dashboard: phones join but people do not appear on the map | The phone has no position yet: a marker in view, a survey map, a walk-around calibration (Calibration → Auto-calibrate), or AR mode on Android. |
+| Dashboard: phones join but people do not appear on the map | The phone has no position yet: a marker in view, a survey map, a walk-around calibration (Setup → Auto-calibrate), or AR mode on Android. |
 | Everything is slow | Run step 5 again with `--cams 2`; record `nvidia-smi` while the hub runs (GPU busy %, memory). |
 | Laptop IP changed | Phones must rescan the QR code; redo step 6.2 if you made a certificate. |
 

@@ -2,192 +2,245 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 16 16%22%3E%3Ccircle cx=%228%22 cy=%228%22 r=%226%22 fill=%22%23FFD400%22/%3E%3C/svg%3E">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 16 16%22%3E%3Crect x=%223%22 y=%223%22 width=%2210%22 height=%2210%22 rx=%222%22 fill=%22%23FFD400%22/%3E%3C/svg%3E">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>EYE · dashboard</title>
+<title>Eye</title>
 <script>document.documentElement.dataset.theme = localStorage.getItem('eye-theme') || (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');</script>
 <link rel="stylesheet" href="/css/eye.css">
 <style>
   html, body { margin: 0; height: 100%; }
-  body { display: grid; grid-template-columns: 248px 1fr; overflow: hidden; }
-  body.collapsed { grid-template-columns: 0 1fr; }
-  svg.i { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+  body { display: flex; flex-direction: column; overflow: hidden; }
+  svg.i { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; flex: none; }
 
-  /* sidebar */
-  .sidebar { background: var(--sidebar); border-right: 1px solid var(--sidebar-border); display: flex; flex-direction: column; min-width: 0; overflow: hidden; }
-  body.collapsed .sidebar { border: 0; }
-  .brand { display: flex; align-items: center; gap: 10px; margin: 14px 12px 10px; padding: 8px; border-radius: 10px; }
-  .brand .mark { width: 34px; height: 34px; border-radius: 9px; background: #0b0e15; display: grid; place-items: center; flex: none; box-shadow: inset 0 0 0 1px #ffffff1a; }
-  .brand .mark i { width: 12px; height: 12px; border-radius: 50%; background: var(--yel); box-shadow: 0 0 10px var(--yel); }
-  .brand b { display: block; font: 700 15px var(--font-sans); letter-spacing: .5px; }
-  .brand small { display: block; font-size: 12px; color: var(--muted-foreground); }
-  nav { flex: 1; overflow-y: auto; padding: 0 12px; }
-  .navg { margin: 16px 0 6px; padding: 0 8px; font-size: 12px; color: var(--muted-foreground); font-weight: 500; }
-  .navi { display: flex; align-items: center; gap: 10px; height: 34px; padding: 0 10px; border-radius: 8px; font-size: 14px; font-weight: 500; color: var(--foreground);
-    text-decoration: none; cursor: pointer; border: 0; background: none; width: 100%; text-align: left; }
-  .navi:hover { background: var(--muted-bg); }
-  .navi.on { background: var(--accent); color: var(--accent-foreground); }
-  .navi .cnt { margin-left: auto; font: 500 12px var(--font-mono); color: var(--muted-foreground); }
-  .navi.on .cnt { color: inherit; }
-  .navi .ext { margin-left: auto; width: 13px; height: 13px; opacity: .5; }
-  .sidefoot { border-top: 1px solid var(--sidebar-border); padding: 12px 20px; display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--muted-foreground); }
-  .sidefoot .dotc { width: 8px; height: 8px; border-radius: 50%; background: var(--muted-foreground); flex: none; }
-  .sidefoot.live .dotc { background: var(--success); box-shadow: 0 0 0 3px color-mix(in oklab, var(--success) 25%, transparent); }
+  /* top bar */
+  .top { display: flex; align-items: center; gap: 24px; height: 52px; padding: 0 12px 0 16px; border-bottom: 1px solid var(--border); flex: none; position: relative; z-index: 10; background: var(--background); }
+  .top .logo { font-size: 18px; }
+  .tabs { display: flex; align-self: stretch; position: relative; gap: 4px; }
+  .navi { border: 0; background: none; padding: 0 10px; font: 500 13.5px var(--font-sans); color: var(--muted-foreground); transition: color .15s var(--ease); display: inline-flex; align-items: center; gap: 7px; }
+  .navi:hover, .navi.on { color: var(--foreground); }
+  .navi .cnt { font-size: 12px; color: var(--muted-foreground); }
+  .navi .cnt:empty { display: none; }
+  #ink { position: absolute; bottom: -1px; height: 2px; background: var(--foreground); transition: left .25s var(--ease), width .25s var(--ease); }
+  .conn { display: inline-flex; align-items: center; gap: 7px; font-size: 12.5px; color: var(--muted-foreground); white-space: nowrap; }
+  .conn i { width: 6px; height: 6px; border-radius: 50%; background: var(--warning); }
+  .conn.live i { background: var(--muted-foreground); }
+  .simtag { font-size: 12.5px; color: var(--sim); }
+  #recLive i { width: 8px; height: 8px; border-radius: 50%; background: var(--destructive); animation: blink 1.4s infinite; }
+  @keyframes blink { 50% { opacity: .3; } }
 
-  /* main column */
-  .main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
-  .topbar { display: flex; align-items: center; gap: 10px; height: 56px; padding: 0 20px 0 14px; border-bottom: 1px solid var(--border); background: var(--background); flex: none; }
-  .topbar .crumb { font-size: 14px; font-weight: 500; padding-left: 12px; border-left: 1px solid var(--border); }
-  .scroll { flex: 1; overflow-y: auto; }
-  .page { display: none; padding: 26px 28px 40px; max-width: 1480px; }
+  /* menu */
+  .menuwrap { position: relative; }
+  .menu { position: absolute; right: 0; top: 40px; width: 232px; padding: 5px; background: var(--popover); border: 1px solid var(--border); border-radius: 10px; box-shadow: var(--shadow-float);
+    opacity: 0; transform: translateY(-4px) scale(.98); transform-origin: top right; pointer-events: none; transition: opacity .15s var(--ease), transform .15s var(--ease); visibility: hidden; }
+  .menu.open { opacity: 1; transform: none; pointer-events: auto; visibility: visible; }
+  .mi { display: flex; align-items: center; gap: 10px; width: 100%; height: 32px; padding: 0 9px; border: 0; background: none; border-radius: 6px; font: 500 13px var(--font-sans); text-align: left; text-decoration: none; color: var(--foreground); }
+  .mi:hover { background: var(--muted-bg); }
+  .mi svg { color: var(--muted-foreground); }
+  .mi.danger, .mi.danger svg { color: var(--destructive); }
+  .mi .sw { margin-left: auto; width: 26px; height: 15px; border-radius: 9px; background: var(--input); position: relative; transition: background-color .2s var(--ease); }
+  .mi .sw::after { content: ''; position: absolute; left: 2px; top: 2px; width: 11px; height: 11px; border-radius: 50%; background: var(--foreground); transition: transform .2s var(--ease), background-color .2s; }
+  .mi.on .sw { background: var(--primary); } .mi.on .sw::after { transform: translateX(11px); background: var(--primary-foreground); }
+  .menu hr { border: 0; border-top: 1px solid var(--border); margin: 5px -5px; }
+  .menu .ver { padding: 4px 9px 2px; font-size: 11.5px; color: var(--muted-foreground); }
+
+  /* pages */
+  .scroll { flex: 1; min-height: 0; overflow-y: auto; }
+  .page { display: none; }
   .page.on { display: block; }
-  .ph { display: flex; align-items: flex-end; gap: 16px; margin-bottom: 22px; flex-wrap: wrap; }
-  .ph h1 { margin: 0; font: 600 25px var(--font-sans); letter-spacing: -.01em; }
-  .ph p { margin: 6px 0 0; color: var(--muted-foreground); font-size: 14px; }
-  .ph .acts { margin-left: auto; display: flex; gap: 8px; flex-wrap: wrap; }
+  .wrap { max-width: 1120px; margin: 0 auto; padding: 32px 24px 56px; }
+  .ph { display: flex; align-items: flex-end; gap: 16px; margin-bottom: 28px; flex-wrap: wrap; }
+  .ph h1 { margin: 0; font: 600 24px var(--font-sans); letter-spacing: -.025em; }
+  .ph p { margin: 6px 0 0; color: var(--muted-foreground); font-size: 13.5px; }
+  .ph .acts { margin-left: auto; }
 
-  /* KPI tiles */
-  .kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; margin-bottom: 16px; }
-  .kpi .card-h { min-height: 0; padding-top: 14px; } .kpi .card-t { font-size: 13px; font-weight: 500; color: var(--muted-foreground); } .kpi .card-b { padding: 6px 18px 14px; }
-
-  /* setup guide */
-  .guide { margin-bottom: 16px; }
-  .guide .card-h { padding-bottom: 4px; }
-  .gsteps { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; padding: 8px 12px 12px; }
-  .gs { align-content: start; display: grid; grid-template-columns: 26px minmax(0, 1fr); gap: 2px 10px; text-align: left; padding: 12px; border-radius: 12px; border: 1px solid transparent; background: transparent; font: inherit; }
-  .gs:hover { background: var(--muted-bg); }
-  .gs .n { grid-row: span 2; width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; font: 600 12px var(--font-sans); border: 1.5px solid var(--border); color: var(--muted-foreground); }
-  .gs b { font: 600 14px/24px var(--font-sans); } .gs small { font-size: 12.5px; line-height: 1.45; color: var(--muted-foreground); }
-  .gs.now { background: var(--accent); border-color: color-mix(in oklab, var(--primary) 45%, transparent); } .gs.now .n { background: var(--primary); border-color: var(--primary); color: var(--primary-foreground); }
-  .gs.done .n { background: color-mix(in oklab, var(--success) 18%, transparent); border-color: transparent; color: var(--success); } .gs.done .n svg { width: 14px; height: 14px; stroke-width: 2.6; }
-  .kv { font: 600 26px var(--font-mono); letter-spacing: -.02em; line-height: 1.1; display: flex; align-items: baseline; gap: 8px; }
-  .kv small { font: 500 13px var(--font-sans); color: var(--muted-foreground); letter-spacing: 0; }
-  .ks { margin-top: 6px; font-size: 12.5px; color: var(--muted-foreground); display: flex; gap: 8px; align-items: center; flex-wrap: wrap; min-height: 21px; }
-  .spark { display: block; width: 100%; height: 44px; margin-top: 12px; }
-
-  /* overview grid */
-  .ov { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 16px; align-items: start; }
-  .col { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
-  .mapcard .card-h { flex-wrap: wrap; padding-bottom: 12px; }
-  #mapWrap { position: relative; height: max(420px, calc(100vh - 372px)); margin: 0 12px; border-radius: 12px; overflow: hidden; border: 1px solid var(--border); }
-  #map { width: 100%; height: 100%; display: block; cursor: crosshair; }
-  body.walling #map { cursor: cell; }
-  #empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; pointer-events: none; padding: 20px; }
-  #empty .card { max-width: 380px; padding: 22px 24px; text-align: center; box-shadow: var(--surface-shadow-raised); }
-  #empty h4 { margin: 10px 0 6px; font: 600 16px var(--font-sans); }
-  .legend { display: flex; gap: 16px; flex-wrap: wrap; padding: 12px 18px 16px; font-size: 12.5px; color: var(--muted-foreground); }
+  /* live: map + side panel */
+  #page-overview.on { display: grid; grid-template-columns: minmax(0, 1fr) 340px; grid-template-rows: minmax(0, 1fr); height: 100%; overflow: hidden; }
+  #mapWrap { position: relative; min-width: 0; min-height: 0; overflow: hidden; }
+  #map { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: default; }
+  body.walling #map { cursor: crosshair; }
+  .float { position: absolute; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; z-index: 2; }
+  .float.tl { left: 12px; top: 12px; right: 12px; pointer-events: none; }
+  .float.tl > * { pointer-events: auto; }
+  .float .seg { background: var(--popover); border: 1px solid var(--border); box-shadow: var(--shadow-float); }
+  .float .btn { background: var(--popover); border-color: var(--border); }
+  .legend { position: absolute; left: 16px; bottom: 14px; display: flex; gap: 16px; font-size: 12px; color: var(--muted-foreground); pointer-events: none; flex-wrap: wrap; }
   .legend span { display: inline-flex; align-items: center; gap: 7px; }
-  .legend i { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
-  .legend i.ring { background: transparent; border: 1.5px dashed var(--person-ring); }
+  .legend i { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+  .legend i.ring { background: transparent; border: 1.5px dashed var(--person-ring); width: 9px; height: 9px; }
+  #empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: 20px; overflow: auto; }
+  .emptybox { width: 100%; max-width: 420px; padding: 24px; background: var(--card); border: 1px solid var(--border); border-radius: 14px; box-shadow: var(--shadow-float); margin: auto; }
+  .emptybox h4 { margin: 0 0 6px; font: 600 17px var(--font-sans); letter-spacing: -.015em; }
+  .emptybox > p { margin: 0 0 18px; font-size: 13.5px; line-height: 1.55; color: var(--muted-foreground); }
 
-  /* join */
-  .join { display: flex; gap: 14px; align-items: center; }
-  #qr { width: 116px; height: 116px; background: #fff; border-radius: 12px; padding: 7px; flex: none; border: 1px solid var(--border); }
-  #qr img { width: 100%; height: 100%; image-rendering: pixelated; }
-  #joinUrl { font: 600 13px var(--font-mono); word-break: break-all; color: var(--primary); margin: 2px 0 8px; }
-  .facts { margin-top: 14px; display: flex; flex-direction: column; gap: 8px; font-size: 13px; }
-  .facts > div { display: flex; gap: 10px; align-items: flex-start; line-height: 1.45; }
-  .facts .k { width: 74px; flex: none; color: var(--muted-foreground); }
+  .side { border-left: 1px solid var(--border); overflow-y: auto; min-height: 0; display: flex; flex-direction: column; }
+  .sec-s { padding: 16px; border-bottom: 1px solid var(--border); }
+  .sh { display: flex; align-items: center; gap: 8px; margin: 0 0 10px; min-height: 20px; }
+  .sh h3 { margin: 0; font: 600 13px var(--font-sans); }
+  .sh .aux { margin-left: auto; font-size: 12px; color: var(--muted-foreground); }
+  .stats { display: grid; grid-template-columns: 1fr 1fr; gap: 16px 12px; }
+  .stat label { display: block; font-size: 12px; color: var(--muted-foreground); margin-bottom: 4px; }
+  .kv { font: 600 24px var(--font-sans); letter-spacing: -.03em; line-height: 1.15; display: flex; align-items: baseline; gap: 4px; }
+  .kv small { font: 500 12.5px var(--font-sans); color: var(--muted-foreground); letter-spacing: 0; }
+  .ks { margin-top: 3px; font-size: 12px; line-height: 1.4; color: var(--muted-foreground); }
+  .ks .badge { font-size: 12px; white-space: normal; }
+  #summary { margin: 14px 0 0; font-size: 12px; line-height: 1.45; color: var(--muted-foreground); }
+  #summary:empty { display: none; }
 
-  /* people list */
+  /* setup checklist */
+  #gsteps { display: flex; flex-direction: column; margin: 0 -8px; }
+  .gs { display: grid; grid-template-columns: 18px minmax(0, 1fr); gap: 1px 10px; align-items: start; text-align: left; padding: 7px 8px; border: 0; border-radius: 7px; background: none; transition: background-color .15s var(--ease); }
+  .gs:hover { background: var(--muted-bg); }
+  .gs .n { grid-row: span 2; margin-top: 1px; width: 17px; height: 17px; border-radius: 50%; display: grid; place-items: center; font: 600 10px var(--font-sans); border: 1px solid var(--input); color: var(--muted-foreground); }
+  .gs b { font: 500 13px/1.45 var(--font-sans); }
+  .gs small { font-size: 12px; line-height: 1.4; color: var(--muted-foreground); }
+  .gs.now { background: var(--muted-bg); } .gs.now .n { border-color: var(--foreground); color: var(--foreground); }
+  .gs.done b { color: var(--muted-foreground); font-weight: 400; }
+  .gs.done small { display: none; }
+  .gs.done .n { background: var(--primary); border-color: var(--primary); color: var(--primary-foreground); }
+  .gs.done .n svg { width: 10px; height: 10px; stroke-width: 3; }
+
+  /* people */
   .people { display: flex; flex-direction: column; }
-  .prow { display: grid; grid-template-columns: 12px auto 1fr auto; align-items: center; gap: 10px; padding: 9px 0; border-top: 1px solid var(--border); font-size: 13px; }
-  .prow:first-child { border-top: 0; }
-  .prow .pd { width: 10px; height: 10px; border-radius: 50%; background: var(--person); box-shadow: 0 0 0 1.5px var(--person-ring); }
-  .prow .pd.coast { background: transparent; border: 1.5px dashed var(--person-ring); box-shadow: none; }
-  .prow b { font: 600 13px var(--font-mono); }
-  .prow .pv { color: var(--muted-foreground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .prow .pp { font: 12px var(--font-mono); color: var(--muted-foreground); }
-  .emptyline { font-size: 13px; color: var(--muted-foreground); padding: 6px 0 2px; }
+  .prow { display: grid; grid-template-columns: 8px minmax(0, 1fr) auto; gap: 2px 10px; align-items: center; padding: 8px 0; font-size: 13px; animation: in .25s var(--ease); }
+  .prow .pd { width: 8px; height: 8px; border-radius: 50%; background: var(--person); }
+  .prow .pd.coast { background: transparent; border: 1.5px dashed var(--person-ring); }
+  .prow b { font-weight: 500; }
+  .prow .pp { font-size: 12px; color: var(--muted-foreground); }
+  .prow .pv { grid-column: 2 / -1; font-size: 12px; color: var(--muted-foreground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  @keyframes in { from { opacity: 0; transform: translateY(3px); } }
+  .emptyline { font-size: 12.5px; color: var(--muted-foreground); }
 
   /* cameras */
-  .camgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 16px; }
-  .cam .card-h { padding-bottom: 12px; flex-wrap: wrap; }
-  .cam .nm { font: 600 14px var(--font-mono); }
-  .cam .tags { display: flex; gap: 6px; flex-wrap: wrap; }
-  .cam .vwrap { position: relative; background: #000; display: none; margin: 0 12px; border-radius: 10px; overflow: hidden; }
+  .camgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 16px; }
+  .cam { overflow: hidden; animation: in .25s var(--ease); }
+  .cam .card-h { padding: 10px 10px 10px 14px; gap: 10px; }
+  .cam .card-h > svg { display: none; }
+  .cam .nm { font: 500 13px var(--font-sans); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  .cam .tags { display: flex; gap: 8px; flex: none; }
+  .cam .vwrap { position: relative; background: #000; display: none; }
   .cam video, .cam img.fb { width: 100%; display: block; background: #000; aspect-ratio: 16/9; object-fit: contain; }
   .cam img.fb { display: none; }
-  .cam .nopic { position: absolute; inset: 0; display: grid; place-items: center; color: #9ba5b5; font-size: 13px; }
-  .cam .vtag { position: absolute; right: 8px; top: 8px; font: 600 10.5px var(--font-mono); color: #fff; background: #0009; padding: 2px 7px; border-radius: 999px; pointer-events: none; z-index: 2; }
+  .cam .nopic { position: absolute; inset: 0; display: grid; place-items: center; color: #8b8b93; font-size: 12.5px; }
+  .cam .vtag { position: absolute; right: 8px; top: 8px; font: 500 11px var(--font-sans); color: #fff; background: #000a; padding: 2px 7px; border-radius: 4px; pointer-events: none; z-index: 2; }
+  .cam .vtag:empty { display: none; }
   .cam canvas.ov { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
-  .cam .meta { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 16px; padding: 14px 18px 18px; font-size: 12.5px; }
-  .cam .meta div span { display: block; color: var(--muted-foreground); font-size: 12px; margin-bottom: 2px; }
-  .cam .meta div b { font: 500 13px var(--font-mono); }
-  .cam .hint { grid-column: 1 / -1; color: var(--warning); font-size: 12.5px; line-height: 1.45; }
+  .cam .meta { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; padding: 14px; font-size: 13px; }
+  .cam .meta div span { display: block; color: var(--muted-foreground); font-size: 11.5px; margin-bottom: 2px; }
+  .cam .meta div b { font-weight: 500; }
+  .cam .hint { grid-column: 1 / -1; color: var(--muted-foreground); font-size: 12.5px; line-height: 1.45; }
+  .cam .hint svg { color: var(--warning); margin-right: 4px; }
+  /* the same cards, small, in the side panel */
+  #camsOverviewSlot .camgrid { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  #camsOverviewSlot .cam .card-h { padding: 6px 6px 6px 10px; }
+  #camsOverviewSlot .cam .meta { display: block; padding: 8px 10px; }
+  #camsOverviewSlot .cam .meta > div:not(.trk):not(.hint) { display: none; }
+  #camsOverviewSlot .cam .meta .trk span { display: none; }
+  #camsOverviewSlot .cam .meta .trk b { font-weight: 400; font-size: 12px; color: var(--muted-foreground); }
+  #camsOverviewSlot .cam .meta .hint { margin-top: 6px; font-size: 12px; }
+  #camsOverviewSlot .cam .tags .ok { display: none; }
 
-  /* calibration + tables */
-  .two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: start; }
-  .steps { margin: 0 0 14px; padding-left: 20px; color: var(--muted-foreground); font-size: 13.5px; line-height: 1.55; }
-  .steps b { color: var(--foreground); }
+  /* setup: list on the left, one task on the right */
+  .setup { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 40px; align-items: start; }
+  .subnav { display: flex; flex-direction: column; gap: 1px; position: sticky; top: 24px; }
+  .subnav button { border: 0; background: none; text-align: left; height: 32px; padding: 0 10px; border-radius: 7px; font: 500 13px var(--font-sans); color: var(--muted-foreground); transition: background-color .15s var(--ease), color .15s; }
+  .subnav button:hover { color: var(--foreground); }
+  .subnav button.on { background: var(--muted-bg); color: var(--foreground); }
+  .subnav .g { font-size: 11.5px; color: var(--muted-foreground); padding: 16px 10px 6px; }
+  .subnav .g:first-child { padding-top: 6px; }
+  .sec { display: none; max-width: 720px; }
+  .sec.on { display: block; animation: in .25s var(--ease); }
+  .sec h2 { margin: 0 0 6px; font: 600 17px var(--font-sans); letter-spacing: -.015em; }
+  .note { font-size: 13.5px; color: var(--muted-foreground); line-height: 1.6; margin: 0 0 16px; }
+  .note b { color: var(--foreground); font-weight: 500; }
+  .steps { margin: 0 0 20px; padding: 0; list-style: none; counter-reset: s; font-size: 13.5px; line-height: 1.6; color: var(--muted-foreground); }
+  .steps li { counter-increment: s; position: relative; padding: 0 0 10px 30px; }
+  .steps li::before { content: counter(s); position: absolute; left: 0; top: 1px; width: 19px; height: 19px; border-radius: 50%; border: 1px solid var(--input); display: grid; place-items: center; font-size: 11px; color: var(--foreground); }
+  .steps b { color: var(--foreground); font-weight: 500; }
+  .steps a { color: var(--foreground); text-underline-offset: 3px; }
+  .panel { border: 1px solid var(--border); border-radius: 10px; background: var(--card); padding: 16px; margin-bottom: 14px; }
   .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-  .field { display: flex; flex-direction: column; gap: 5px; font-size: 12.5px; font-weight: 500; color: var(--muted-foreground); }
+  .field { display: flex; flex-direction: column; gap: 6px; font-size: 12px; font-weight: 500; color: var(--muted-foreground); }
   table.t { width: 100%; border-collapse: collapse; font-size: 13px; }
-  table.t th { text-align: left; font-weight: 500; font-size: 12px; color: var(--muted-foreground); padding: 0 6px 8px 0; }
-  table.t td { padding: 4px 6px 4px 0; }
+  table.t th { text-align: left; font-weight: 500; font-size: 11.5px; color: var(--muted-foreground); padding: 0 8px 8px 0; }
+  table.t td { padding: 4px 8px 4px 0; }
   table.t input, table.t select { width: 100%; min-width: 0; height: 30px; padding: 0 7px; }
   #mkTable { table-layout: fixed; }
-  #mkTable input, #mkTable select { padding: 0 4px; font-size: 12px; -moz-appearance: textfield; appearance: textfield; }
+  #mkTable input, #mkTable select { padding: 0 5px; font-size: 12.5px; -moz-appearance: textfield; appearance: textfield; }
   #mkTable input::-webkit-inner-spin-button { display: none; }
-  #mkTable th:nth-child(1) { width: 34px; } #mkTable th:nth-child(6) { width: 56px; } #mkTable th:nth-child(8) { width: 66px; } #mkTable th:nth-child(9) { width: 34px; }
-  #acStatus { font: 12.5px var(--font-mono); line-height: 1.7; margin-top: 12px; }
-  .note { font-size: 13px; color: var(--muted-foreground); line-height: 1.55; margin: 0 0 12px; }
+  #mkTable th:nth-child(1) { width: 40px; } #mkTable th:nth-child(6) { width: 70px; } #mkTable th:nth-child(8) { width: 76px; } #mkTable th:nth-child(9) { width: 36px; }
+  .tscroll { overflow-x: auto; }
+  .tscroll #mkTable { min-width: 560px; }
+  #acStatus { font-size: 13px; line-height: 1.7; margin-top: 12px; }
+  #acStatus:empty, #svStatus:empty { display: none; }
 
-  /* latency */
+  /* performance */
+  .two { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 16px; align-items: start; }
   .lat { width: 100%; border-collapse: collapse; font-size: 13px; }
-  .lat th { text-align: right; font-weight: 500; font-size: 12px; color: var(--muted-foreground); padding: 0 0 8px 12px; }
+  .lat th { text-align: right; font-weight: 500; font-size: 11.5px; color: var(--muted-foreground); padding: 0 0 8px 12px; }
   .lat th:first-child { text-align: left; padding-left: 0; }
-  .lat td { padding: 8px 0 8px 12px; border-top: 1px solid var(--border); text-align: right; font-family: var(--font-mono); white-space: nowrap; }
-  .lat td:first-child { text-align: left; padding-left: 0; font-family: var(--font-sans); white-space: normal; }
-  .lat td.bar { width: 34%; }
-  .meter { position: relative; height: 8px; border-radius: 999px; background: var(--accent); }
-  .meter i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 999px; background: var(--primary); }
-  .meter u { position: absolute; top: -3px; bottom: -3px; width: 2px; border-radius: 2px; background: var(--foreground); opacity: .55; }
+  .lat td { padding: 9px 0 9px 12px; border-top: 1px solid var(--border); text-align: right; white-space: nowrap; }
+  .lat td:first-child { text-align: left; padding-left: 0; white-space: normal; }
+  .lat td.bar { width: 30%; }
+  .meter { position: relative; height: 4px; border-radius: 4px; background: var(--muted-bg); }
+  .meter i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 4px; background: var(--foreground); transition: width .4s var(--ease); }
+  .meter u { position: absolute; top: -3px; bottom: -3px; width: 1px; background: var(--muted-foreground); }
   .lat tr.over td { color: var(--warning); }
   .lat tr.over .meter i { background: var(--warning); }
   .chartwrap { position: relative; }
-  #latChart { display: block; width: 100%; height: 180px; }
-  .tip { position: absolute; pointer-events: none; background: var(--popover); border: 1px solid var(--border); box-shadow: var(--surface-shadow-raised);
-    border-radius: 8px; padding: 6px 9px; font-size: 12px; white-space: nowrap; display: none; transform: translate(-50%, -100%); z-index: 3; }
-  .tip b { font-family: var(--font-mono); }
+  #latChart { display: block; width: 100%; height: 200px; }
+  .tip { position: absolute; pointer-events: none; background: var(--popover); border: 1px solid var(--border); box-shadow: var(--shadow-float); border-radius: 7px; padding: 6px 9px; font-size: 12px; white-space: nowrap; display: none; transform: translate(-50%, -100%); z-index: 3; }
 
-  .ov .col.nocams #joinCard { order: -1; }
-  @media (max-width: 1100px) { .kpis, .gsteps { grid-template-columns: repeat(2, minmax(0, 1fr)); } .ov { grid-template-columns: 1fr; } #mapWrap { height: 56vh; } }
-  @media (max-width: 900px) {
-    body, body.collapsed { grid-template-columns: minmax(0, 1fr); }
-    .main { grid-column: 1; }
-    .sidebar { position: fixed; z-index: 30; left: 0; top: 0; bottom: 0; width: 248px; transform: translateX(-100%); transition: transform .2s; }
-    body.navopen .sidebar { transform: none; box-shadow: var(--surface-shadow-raised); }
-    .two { grid-template-columns: 1fr; } .page { padding: 20px 16px 32px; }
-    .navscrim { display: block; position: fixed; inset: 0; z-index: 29; background: #0006; opacity: 0; pointer-events: none; transition: opacity .2s; }
-    body.navopen .navscrim { opacity: 1; pointer-events: auto; }
+  /* add a phone */
+  dialog { border: 1px solid var(--border); border-radius: 14px; background: var(--popover); color: var(--foreground); padding: 22px; width: min(420px, calc(100vw - 32px)); box-shadow: var(--shadow-float); }
+  dialog[open] { animation: pop .2s var(--ease); }
+  dialog::backdrop { background: #0009; animation: fade .2s var(--ease); }
+  @keyframes pop { from { opacity: 0; transform: translateY(8px) scale(.98); } }
+  @keyframes fade { from { opacity: 0; } }
+  .dh { display: flex; align-items: center; margin-bottom: 16px; } .dh h3 { margin: 0; font: 600 16px var(--font-sans); letter-spacing: -.015em; }
+  .dh .btn { margin-left: auto; }
+  .join { display: flex; gap: 16px; align-items: center; }
+  #qr { width: 128px; height: 128px; background: #fff; border-radius: 8px; padding: 8px; flex: none; }
+  #qr img { width: 100%; height: 100%; image-rendering: pixelated; }
+  #joinUrl { font: 12px/1.5 var(--font-mono); word-break: break-all; margin: 3px 0 10px; }
+  #joinHint { margin: 14px 0 0; font-size: 12.5px; }
+  .facts { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 8px; font-size: 12.5px; }
+  .facts:empty { display: none; }
+  .facts > div { display: flex; gap: 10px; align-items: baseline; line-height: 1.45; }
+  .facts .k { width: 64px; flex: none; color: var(--muted-foreground); }
+  .facts a { color: var(--foreground) !important; word-break: break-all; }
+
+  .tabs.bottom { display: none; }
+  @media (max-width: 1100px) { .two { grid-template-columns: 1fr; } }
+  @media (max-width: 860px) {
+    #page-overview.on { display: flex; flex-direction: column; height: auto; }
+    #mapWrap { height: 58vh; min-height: 340px; flex: none; }
+    .side { border-left: 0; border-top: 1px solid var(--border); overflow: visible; }
+    .setup { grid-template-columns: minmax(0, 1fr); gap: 20px; }
+    .subnav { position: static; flex-direction: row; overflow-x: auto; margin: 0 -16px; padding: 0 16px; }
+    .subnav button { flex: none; } .subnav .g { display: none; }
+    .wrap { padding: 20px 16px 40px; }
+    .legend { display: none; }
   }
   @media (max-width: 640px) {
-    .topbar { padding: 0 10px; gap: 6px; } .topbar .lbl, .topbar .crumb { display: none; }
-    .kpis { gap: 10px; } .kv { font-size: 22px; } .kpi .card-b { padding: 4px 14px 12px; } .gsteps { grid-template-columns: 1fr; gap: 2px; } .gs { padding: 9px 10px; } .ph .acts { margin-left: 0; } .card-h { padding: 14px 14px 0; } .card-b { padding: 12px 14px 14px; }
-    #mapWrap { margin: 0 8px; height: 58vh; min-height: 300px; } .camgrid { grid-template-columns: 1fr; }
+    .top { gap: 10px; }
+    .top .tabs { display: none; }
+    .tabs.bottom { display: grid; grid-template-columns: repeat(4, 1fr); flex: none; height: 52px; border-top: 1px solid var(--border); }
+    .tabs.bottom .navi { justify-content: center; padding: 0; font-size: 12.5px; }
+    .conn span { display: none; }
+    .camgrid { grid-template-columns: minmax(0, 1fr); }
     .join { flex-direction: column; align-items: flex-start; }
+    .stats { grid-template-columns: 1fr 1fr; }
   }
-  .navscrim { display: none; }
 </style>
 </head>
 <body>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
-  <symbol id="i-map" viewBox="0 0 24 24"><path d="M9 4 3 6v14l6-2 6 2 6-2V4l-6 2-6-2Z"/><path d="M9 4v14M15 6v14"/></symbol>
-  <symbol id="i-cam" viewBox="0 0 24 24"><path d="M3 8a2 2 0 0 1 2-2h2l2-2h6l2 2h2a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/><circle cx="12" cy="12.5" r="3.5"/></symbol>
-  <symbol id="i-users" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><path d="M16 4.6a3.5 3.5 0 0 1 0 6.8M18.5 20a6.5 6.5 0 0 0-3-5.5"/></symbol>
-  <symbol id="i-target" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></symbol>
-  <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></symbol>
-  <symbol id="i-pulse" viewBox="0 0 24 24"><path d="M3 12h4l3-7 4 14 3-7h4"/></symbol>
-  <symbol id="i-chip" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></symbol>
-  <symbol id="i-qr" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3M21 14v.01M14 21h3M21 18v3h-1"/></symbol>
   <symbol id="i-flask" viewBox="0 0 24 24"><path d="M9 3h6M10 3v6L4.5 18.5A1.6 1.6 0 0 0 5.9 21h12.2a1.6 1.6 0 0 0 1.4-2.5L14 9V3"/><path d="M7 15h10"/></symbol>
   <symbol id="i-print" viewBox="0 0 24 24"><path d="M6 9V3h12v6"/><rect x="3" y="9" width="18" height="8" rx="2"/><path d="M6 14h12v7H6z"/></symbol>
-  <symbol id="i-ext" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></symbol>
-  <symbol id="i-panel" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="2.6"/></symbol>
   <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol>
   <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5Z"/></symbol>
-  <symbol id="i-rec" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-rec" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3.5" fill="currentColor" stroke="none"/></symbol>
   <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
   <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></symbol>
   <symbol id="i-pen" viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16Z"/><path d="m13.5 6.5 4 4"/></symbol>
@@ -198,130 +251,65 @@
   <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4.5 4.5L19 7"/></symbol>
 </svg>
 
-<div class="navscrim" id="navScrim"></div>
-<aside class="sidebar">
-  <div class="brand"><div class="mark"><i></i></div><div><b>EYE</b><small id="modeSub">Live · real cameras</small></div></div>
-  <nav>
-    <button class="navi on" data-view="overview"><svg class="i"><use href="#i-grid"/></svg>Overview</button>
-    <div class="navg">Monitor</div>
-    <button class="navi" data-view="cameras"><svg class="i"><use href="#i-cam"/></svg>Cameras<span class="cnt" id="navCams">0</span></button>
-    <button class="navi" data-view="overview" data-focus="peopleCard"><svg class="i"><use href="#i-users"/></svg>People<span class="cnt" id="navPeople">0</span></button>
-    <button class="navi" data-view="latency"><svg class="i"><use href="#i-pulse"/></svg>Latency</button>
-    <div class="navg">Setup</div>
-    <button class="navi" data-view="overview" data-focus="joinCard"><svg class="i"><use href="#i-qr"/></svg>Add a camera</button>
-    <button class="navi" data-view="calibration"><svg class="i"><use href="#i-target"/></svg>Calibration</button>
-    <div class="navg">Tools</div>
-    <a class="navi" href="/sim" target="_blank" id="simLink"><svg class="i"><use href="#i-flask"/></svg>Simulator<svg class="i ext"><use href="#i-ext"/></svg></a>
-    <a class="navi" href="/markers" target="_blank"><svg class="i"><use href="#i-print"/></svg>Print markers<svg class="i ext"><use href="#i-ext"/></svg></a>
+<header class="top">
+  <div class="logo">eye<span>·</span></div>
+  <nav class="tabs" id="tabs">
+    <button class="navi on" data-view="overview">Live</button>
+    <button class="navi" data-view="cameras">Cameras <span class="cnt" id="navCams"></span></button>
+    <button class="navi" data-view="calibration">Setup</button>
+    <button class="navi" data-view="latency">Performance</button>
+    <i id="ink"></i>
   </nav>
-  <div class="sidefoot" id="connBox"><span class="dotc"></span><span id="conn">offline</span><span class="grow"></span><span class="mono" id="ver">v…</span></div>
-</aside>
+  <span class="grow"></span>
+  <span class="simtag" id="modeTag" hidden>Simulation</span>
+  <button class="btn btn-sm btn-ghost" id="recLive" hidden title="Stop recording"><i></i><span></span></button>
+  <span class="conn" id="connBox"><i></i><span id="conn">offline</span></span>
+  <button class="btn btn-sm btn-primary" id="addCamBtn"><svg class="i"><use href="#i-plus"/></svg>Add phone</button>
+  <div class="menuwrap">
+    <button class="btn btn-sm btn-ghost btn-icon" id="menuBtn" title="More" aria-haspopup="true"><svg class="i"><use href="#i-more"/></svg></button>
+    <div class="menu" id="menu">
+      <button class="mi" id="recBtn"><svg class="i"><use href="#i-rec"/></svg><span>Record session</span></button>
+      <button class="mi" id="simBtn" role="menuitemcheckbox" aria-checked="false" title="Virtual test cameras"><svg class="i"><use href="#i-flask"/></svg>Simulation<span class="sw"></span></button>
+      <a class="mi" href="/sim" target="_blank" id="simLink"><svg class="i"><use href="#i-flask"/></svg>Open the simulator</a>
+      <a class="mi" href="/markers" target="_blank"><svg class="i"><use href="#i-print"/></svg>Print markers</a>
+      <button class="mi" id="themeBtn"></button>
+      <hr>
+      <button class="mi danger" id="resetLayout" title="Remove all walls, markers and floor points"><svg class="i"><use href="#i-trash"/></svg>Clear the map…</button>
+      <div class="ver" id="ver">v…</div>
+    </div>
+  </div>
+</header>
 
-<div class="main">
-  <header class="topbar">
-    <button class="btn btn-ghost btn-icon" id="navToggle" title="Toggle sidebar"><svg class="i"><use href="#i-panel"/></svg></button>
-    <span class="crumb" id="crumb">Overview</span>
-    <span class="badge dot ok" id="modeTag">Live</span>
-    <span class="grow"></span>
-    <button class="btn btn-sm" id="simBtn" title="Allow virtual test cameras (HELMET, CORNER, DRONE)"><svg class="i"><use href="#i-flask"/></svg><span class="lbl">Simulation off</span></button>
-    <button class="btn btn-sm btn-ghost btn-danger" id="resetLayout" title="Remove all walls, markers and floor points from the live map"><svg class="i"><use href="#i-trash"/></svg><span class="lbl">Clear map</span></button>
-    <button class="btn btn-ghost btn-icon" id="themeBtn" title="Light / dark"><svg class="i"><use href="#i-sun"/></svg></button>
-  </header>
-
-  <div class="scroll" id="scroll">
-    <!-- ======================================================= OVERVIEW -->
-    <section class="page on" id="page-overview">
-      <div class="ph">
-        <div><h1>Live map</h1><p id="summary">Connecting to the hub…</p></div>
-        <div class="acts">
-          <button class="btn" id="recBtn"><svg class="i" style="color:var(--destructive)"><use href="#i-rec"/></svg><span>Record session</span></button>
-          <button class="btn btn-primary" id="addCamBtn"><svg class="i"><use href="#i-plus"/></svg>Add camera</button>
+<main class="scroll" id="scroll">
+  <!-- ======================================================= LIVE -->
+  <section class="page on" id="page-overview">
+    <div id="mapWrap">
+      <canvas id="map"></canvas>
+      <div class="float tl">
+        <div class="seg" id="mapTools">
+          <button class="on" id="tLines">Sight lines</button>
+          <button class="on" id="tTrails">Trails</button>
+          <button id="tWall">Draw walls</button>
         </div>
+        <div class="seg" id="floorSeg" hidden title="Which floor to show"></div>
+        <button class="btn btn-sm" id="tClearWalls" hidden>Clear walls</button>
       </div>
-
-      <div class="card guide" id="guide" hidden>
-        <div class="card-h"><h3 class="card-t">Get ready in four steps</h3><span class="grow"></span><button class="btn btn-sm btn-ghost" id="guideHide">Hide</button></div>
-        <div class="gsteps" id="gsteps"></div>
+      <div class="legend">
+        <span><i style="background:var(--cam)"></i>Phone</span>
+        <span><i style="background:var(--person)"></i>Person</span>
+        <span><i class="ring"></i>Last seen</span>
+        <span>Dots are 1 m apart</span>
       </div>
-
-      <div class="kpis">
-        <div class="card kpi"><div class="card-h"><h3 class="card-t"><svg><use href="#i-target"/></svg>Position error</h3></div>
-          <div class="card-b"><div class="kv" id="kAcc">—</div><div class="ks" id="kAccSub">not measured yet</div></div></div>
-        <div class="card kpi"><div class="card-h"><h3 class="card-t"><svg><use href="#i-cam"/></svg>Cameras</h3></div>
-          <div class="card-b"><div class="kv" id="kCams">0</div><div class="ks" id="kCamsSub">none connected</div></div></div>
-        <div class="card kpi"><div class="card-h"><h3 class="card-t"><svg><use href="#i-users"/></svg>People tracked</h3></div>
-          <div class="card-b"><div class="kv" id="kPeople">0</div><div class="ks" id="kPeopleSub">nobody in view</div></div></div>
-        <div class="card kpi"><div class="card-h"><h3 class="card-t"><svg><use href="#i-pulse"/></svg>Delay, camera to phone</h3></div>
-          <div class="card-b"><div class="kv" id="kE2e">—</div><div class="ks" id="kE2eSub">capture → other phone, 95th percentile</div></div></div>
-      </div>
-
-      <div class="ov">
-        <div class="col">
-        <div class="card mapcard">
-          <div class="card-h">
-            <h3 class="card-t"><svg><use href="#i-map"/></svg>Shared map</h3>
-            <span class="grow"></span>
-            <div class="seg" id="floorSeg" hidden title="Which floor to show"></div>
-            <div class="seg" id="mapTools">
-              <button class="on" id="tLines">Sight lines</button>
-              <button class="on" id="tTrails">Trails</button>
-              <button id="tWall"><svg class="i" style="width:13px;height:13px;vertical-align:-2px"><use href="#i-pen"/></svg> Draw walls</button>
-            </div>
-            <button class="btn btn-sm btn-ghost" id="tClearWalls" hidden>Clear walls</button>
-          </div>
-          <div id="mapWrap">
-            <canvas id="map"></canvas>
-            <div id="empty">
-              <div class="card">
-                <span class="badge info">Waiting for cameras</span>
-                <h4>No cameras connected yet</h4>
-                <div class="note" style="margin:0">Scan the QR code with a phone on the same Wi-Fi and tap <b>Start AR mode</b>. It appears here with what it can see.</div>
-              </div>
-            </div>
-          </div>
-          <div class="legend">
-            <span><i style="background:var(--cam)"></i>Camera and its view</span>
-            <span><i style="background:var(--person);box-shadow:0 0 0 1.5px var(--person-ring)"></i>Person</span>
-            <span><i class="ring"></i>Last seen</span>
-            <span><i style="background:var(--map-ink)"></i>Floor point / marker</span>
-            <span class="muted">Dashed line: who sees them now. Squares are 1 m.</span>
-          </div>
-        </div>
-
-      <div class="card" id="camsCard">
-        <div class="card-h">
-          <h3 class="card-t"><svg><use href="#i-cam"/></svg>Live camera feeds</h3>
-          <span class="grow"></span>
-          <span class="badge" id="camsBadge">0</span>
-          <button class="btn btn-sm btn-ghost" id="openCamsTab">Full view</button>
-        </div>
-        <div class="card-b"><div id="camsOverviewSlot"><div class="camgrid" id="cams"></div></div></div>
-      </div>
-        </div>
-        <div class="col nocams" id="ovCol">
-          <div class="card" id="peopleCard">
-            <div class="card-h"><h3 class="card-t"><svg><use href="#i-users"/></svg>People</h3><span class="grow"></span><span class="badge" id="peopleBadge">0</span></div>
-            <div class="card-b" style="padding-top:6px"><div class="people" id="tracks"><div class="emptyline">Nobody tracked right now.</div></div></div>
-          </div>
-          <div class="card" id="calCard">
-            <div class="card-h"><h3 class="card-t"><svg><use href="#i-target"/></svg>Phones</h3><span class="grow"></span><span class="badge" id="calBadge">0 / 0 placed</span><button class="btn btn-sm btn-ghost" id="openCalTab">Setup</button></div>
-            <div class="card-b" style="padding-top:6px">
-              <div class="people" id="calList"><div class="emptyline">No cameras connected yet.</div></div>
-              <div class="row" style="margin-top:10px">
-                <button class="btn btn-sm" id="ovAcStart"><svg class="i"><use href="#i-play"/></svg>Auto-calibrate</button>
-                <button class="btn btn-sm" id="ovAcApply" disabled><svg class="i"><use href="#i-check"/></svg>Apply</button>
-                <button class="btn btn-sm btn-ghost" id="ovAcStop" style="display:none">Stop</button>
-              </div>
-              <div id="ovAcStatus" class="small muted" style="margin-top:8px;line-height:1.45"></div>
-            </div>
-          </div>
-          <div class="card" id="joinCard">
-            <div class="card-h"><h3 class="card-t"><svg><use href="#i-qr"/></svg>Add a camera</h3></div>
-            <div class="card-b">
-              <div id="tokBanner" style="display:none;margin-bottom:12px;padding:10px 12px;border-radius:10px;border:1px solid var(--warning);background:rgba(255,212,0,.08);font-size:12.5px;line-height:1.45">
-                <div style="font-weight:600;color:var(--warning);margin-bottom:4px">QR code locked on public link</div>
-                <div class="muted" style="margin-bottom:8px">Open the dashboard on this computer (<a id="tokLocal" href="http://localhost:8081" style="color:var(--primary)">localhost</a>) to add a camera immediately, or paste the join token from <code>data/token.txt</code>:</div>
-                <div class="row"><input id="tokIn" placeholder="Paste join token" style="flex:1;min-width:120px;height:30px"><button class="btn btn-sm btn-primary" id="tokGo">Unlock QR</button></div>
+      <div id="empty">
+        <div class="emptybox">
+          <h4>Connect your first phone</h4>
+          <p>Scan the code with a phone on the same Wi-Fi, then tap <b>Start AR mode</b>.</p>
+          <div id="emptyJoin">
+            <div id="joinBody">
+              <div id="tokBanner" style="display:none;margin-bottom:14px;font-size:12.5px;line-height:1.5">
+                <div class="badge warn" style="margin-bottom:4px">The QR code is locked on the public link</div>
+                <div class="muted" style="margin-bottom:8px">Open the dashboard on this computer (<a id="tokLocal" href="http://localhost:8081">localhost</a>), or paste the join token from <code>data/token.txt</code>:</div>
+                <div class="row"><input id="tokIn" placeholder="Paste join token" style="flex:1;min-width:120px"><button class="btn btn-primary" id="tokGo">Unlock</button></div>
               </div>
               <div class="join" id="joinBox">
                 <div id="qr"></div>
@@ -331,125 +319,193 @@
                   <div class="row"><button class="btn btn-sm" id="copy"><svg class="i"><use href="#i-copy"/></svg>Copy link</button><button class="btn btn-sm btn-ghost" id="joinSwap" style="display:none"></button></div>
                 </div>
               </div>
-              <div class="note" id="joinHint" style="margin:12px 0 0"></div>
+              <div class="note" id="joinHint"></div>
               <div class="facts" id="ngrokBox"></div>
             </div>
           </div>
         </div>
       </div>
+    </div>
 
-    </section>
+    <aside class="side">
+      <div class="sec-s">
+        <div class="stats">
+          <div class="stat"><label>Position error</label><div class="kv" id="kAcc">—</div><div class="ks" id="kAccSub">not measured yet</div></div>
+          <div class="stat"><label>Delay</label><div class="kv" id="kE2e">—</div><div class="ks" id="kE2eSub">no frames yet</div></div>
+          <div class="stat"><label>People</label><div class="kv" id="kPeople">0</div><div class="ks" id="kPeopleSub">nobody in view</div></div>
+          <div class="stat"><label>Phones</label><div class="kv" id="kCams">0</div><div class="ks" id="kCamsSub">none connected</div></div>
+        </div>
+        <p id="summary"></p>
+      </div>
+      <div class="sec-s" id="guide" hidden>
+        <div class="sh"><h3>Get ready</h3><button class="btn btn-sm btn-ghost" id="guideHide" style="margin-left:auto;height:22px">Hide</button></div>
+        <div id="gsteps"></div>
+      </div>
+      <div class="sec-s" id="peopleCard">
+        <div class="sh"><h3>People</h3><span class="aux" id="peopleBadge"></span></div>
+        <div class="people" id="tracks"><div class="emptyline">Nobody tracked right now.</div></div>
+      </div>
+      <div class="sec-s" id="calCard" hidden>
+        <div class="sh"><h3>Fixed cameras</h3></div>
+        <div class="row">
+          <button class="btn btn-sm" id="ovAcStart"><svg class="i"><use href="#i-play"/></svg>Auto-calibrate</button>
+          <button class="btn btn-sm" id="ovAcApply" disabled><svg class="i"><use href="#i-check"/></svg>Apply</button>
+          <button class="btn btn-sm btn-ghost" id="ovAcStop" style="display:none">Stop</button>
+        </div>
+        <div id="ovAcStatus" class="small muted" style="margin-top:8px;line-height:1.5"></div>
+      </div>
+      <div class="sec-s" id="camsCard" style="border-bottom:0">
+        <div class="sh"><h3>Views</h3><span class="aux" id="camsBadge"></span></div>
+        <div id="camsOverviewSlot"><div class="camgrid" id="cams"></div></div>
+      </div>
+    </aside>
+  </section>
 
-    <!-- ======================================================= CAMERAS -->
-    <section class="page" id="page-cameras">
-      <div class="ph"><div><h1>Cameras</h1><p>Live picture, position and detections of every connected phone or camera.</p></div></div>
+  <!-- ======================================================= CAMERAS -->
+  <section class="page" id="page-cameras">
+    <div class="wrap">
+      <div class="ph"><div><h1>Cameras</h1><p>What every phone sees, and where it thinks it is.</p></div></div>
       <div id="camsPageSlot"></div>
-    </section>
+    </div>
+  </section>
 
-    <!-- ======================================================= CALIBRATION -->
-    <section class="page" id="page-calibration">
-      <div class="ph"><div><h1>Calibration</h1><p>Teach the system the rooms, place every camera, and check how exact it is.</p></div></div>
-      <div class="two">
-        <div class="col">
-          <div class="card" id="mkCard">
-            <div class="card-h"><h3 class="card-t"><svg><use href="#i-print"/></svg>Tracking markers</h3></div>
-            <div class="card-b">
-              <ol class="steps">
-                <li><a href="/markers" target="_blank" style="color:var(--primary)">Print them</a> and stick them <b>anywhere</b>, flat, at eye height: some on <b>both sides</b> of each wall and next to the doorway. No measuring.</li>
-                <li>Start AR mode on one phone, point it at the floor once, then walk past all markers <b>there and back</b>. Look at each for 2–3 s from 1–2 m.</li>
-                <li>They appear below by themselves with their error (±). Walking the round again with another phone makes them more exact.</li>
-              </ol>
-              <table class="t" id="mkTable"></table>
-              <div class="row" style="margin-top:12px;align-items:flex-end"><label class="field">Black square on the sheets (cm) <input id="mkSize" type="number" step="0.1" min="5" max="100" style="width:90px"></label><span class="small muted" style="flex:1;min-width:180px">Moved a marker? Remove its row and save; it places itself again when a phone sees it.</span></div>
-              <div class="row" style="margin-top:12px"><button class="btn btn-sm" id="mkAdd"><svg class="i"><use href="#i-plus"/></svg>Marker</button><span class="grow"></span><button class="btn btn-sm btn-primary" id="mkSave">Save layout</button></div>
+  <!-- ======================================================= SETUP -->
+  <section class="page" id="page-calibration">
+    <div class="wrap">
+      <div class="ph"><div><h1>Setup</h1><p>Teach it your rooms, then check how exact it is.</p></div></div>
+      <div class="setup">
+        <nav class="subnav" id="subnav">
+          <div class="g">Teach the rooms</div>
+          <button class="on" data-sec="mkCard">Markers</button>
+          <button data-sec="svCard">Room scan</button>
+          <div class="g">Check</div>
+          <button data-sec="aimCard">Accuracy</button>
+          <div class="g">Other ways</div>
+          <button data-sec="acCard">Auto-calibrate</button>
+          <button data-sec="ptCard">Floor points</button>
+          <button data-sec="flCard">Floors</button>
+        </nav>
+        <div>
+          <div class="sec on" id="mkCard">
+            <h2>Markers</h2>
+            <p class="note">Printed squares that tell a phone exactly where it is. You do not measure anything.</p>
+            <ol class="steps">
+              <li><a href="/markers" target="_blank">Print them</a> and stick them <b>anywhere</b>, flat, at eye height: some on <b>both sides</b> of each wall and next to the doorway.</li>
+              <li>Start AR mode on one phone, point it at the floor once, then walk past all markers <b>there and back</b>. Look at each for 2–3 s from 1–2 m.</li>
+              <li>They appear below by themselves, each with its error. Another round with a second phone makes them more exact.</li>
+            </ol>
+            <div class="panel">
+              <div class="tscroll"><table class="t" id="mkTable"></table></div>
+              <div class="row" style="margin-top:14px;align-items:flex-end">
+                <label class="field">Black square on the sheet (cm)<input id="mkSize" type="number" step="0.1" min="5" max="100" style="width:110px"></label>
+                <span class="grow"></span>
+                <button class="btn" id="mkAdd"><svg class="i"><use href="#i-plus"/></svg>Add by hand</button>
+                <button class="btn btn-primary" id="mkSave">Save</button>
+              </div>
+            </div>
+            <p class="note small">Moved a marker? Remove its row and save. It places itself again when a phone sees it.</p>
+          </div>
+
+          <div class="sec" id="svCard">
+            <h2>Room scan</h2>
+            <p class="note">Walk slowly through every room once with a phone in AR mode that is already on the map, pointing it at the walls. After that, phones find their position from the picture alone and keep correcting themselves. Needs the detection worker.</p>
+            <div class="panel">
+              <label class="field" style="max-width:260px">Phone that scans<select id="svCam"></select></label>
+              <div class="row" style="margin-top:14px"><button class="btn btn-primary" id="svStart"><svg class="i"><use href="#i-play"/></svg>Start walk</button><button class="btn" id="svBuild"><svg class="i"><use href="#i-check"/></svg>Finish and build</button><span class="grow"></span><button class="btn btn-ghost btn-danger" id="svClear">Delete scan</button></div>
+              <div id="svStatus" class="note" style="margin:14px 0 0"></div>
             </div>
           </div>
-        <div class="card">
-          <div class="card-h"><h3 class="card-t"><svg><use href="#i-users"/></svg>Auto-calibrate — no markers, no tape</h3></div>
-          <div class="card-b">
+
+          <div class="sec" id="aimCard">
+            <h2>Accuracy check</h2>
+            <p class="note">How far off is the x-ray? Pick a small spot every phone can reach, such as a light switch. Each phone in AR mode puts its cross on it and taps, <b>from two places a few steps apart</b>. If every phone knew exactly where it was, their sight lines would meet. The gap is the error.</p>
+            <div class="panel">
+              <div class="row"><button class="btn btn-primary" id="aimStart"><svg class="i"><use href="#i-play"/></svg>Start</button><button class="btn" id="aimNext">Next spot</button><button class="btn" id="aimUndo">Undo last aim</button><button class="btn btn-ghost" id="aimStop">Finish</button></div>
+              <div id="aimOut" class="note" style="margin:16px 0 0"></div>
+            </div>
+            <div id="refindOut" class="note"></div>
+          </div>
+
+          <div class="sec" id="acCard">
+            <h2>Auto-calibrate</h2>
+            <p class="note">For cameras that stay in one place. No markers and no tape.</p>
             <ol class="steps">
               <li>Put the phones where they will stay, and keep them <b>still</b>.</li>
-              <li>Pick the <b>origin</b> camera: the map's (0, 0) is on the floor under it, x points where it looks.</li>
-              <li>Press <b>Start</b>; <b>one person</b> walks slowly through every camera's view for 30–60 s. Cameras link through overlapping views.</li>
-              <li>Press <b>Apply</b> when cameras show “solved”.</li>
+              <li>Pick the <b>origin</b> camera. The map's (0, 0) is on the floor under it.</li>
+              <li>Press <b>Start</b>. One person walks slowly through every view for 30–60 s.</li>
+              <li>Press <b>Apply</b> when the cameras show “solved”.</li>
             </ol>
-            <div class="row" style="align-items:flex-end">
-              <label class="field">Origin camera <select id="acOrigin" style="min-width:160px"></select></label>
-              <label class="field">Walker height (m) <input id="acH" type="number" step="0.01" value="1.70" style="width:90px"></label>
-            </div>
-            <div class="row" style="margin-top:14px"><button class="btn btn-primary" id="acStart"><svg class="i"><use href="#i-play"/></svg>Start</button><button class="btn" id="acApply" disabled><svg class="i"><use href="#i-check"/></svg>Apply</button><button class="btn btn-ghost" id="acStop">Stop</button></div>
-            <div id="acStatus"></div>
-          </div>
-        </div>
-        </div>
-        <div class="col">
-          <div class="card" id="aimCard">
-            <div class="card-h"><h3 class="card-t"><svg><use href="#i-check"/></svg>Accuracy check — how far off is the x-ray?</h3></div>
-            <div class="card-b">
-              <p class="note">Pick a small spot everyone can see, such as a light switch. Each phone in AR mode aims its red cross at it and taps, <b>from 2 places a few steps apart</b>. If all phones knew exactly where they are, their sight lines would meet; by how much they miss is how far off one phone draws what another one sees.</p>
-              <div class="row"><button class="btn btn-primary" id="aimStart"><svg class="i"><use href="#i-play"/></svg>Start</button><button class="btn" id="aimNext">Next spot</button><button class="btn" id="aimUndo">Undo last aim</button><button class="btn btn-ghost" id="aimStop">Finish</button></div>
-              <div id="aimOut" class="note" style="margin-top:12px"></div>
-              <div id="refindOut" class="note" style="margin:0"></div>
-            </div>
-          </div>
-          <div class="card" id="svCard">
-            <div class="card-h"><h3 class="card-t"><svg><use href="#i-target"/></svg>Room scan — phones find themselves</h3></div>
-            <div class="card-b">
-              <p class="note">Walk slowly through every room once with an aligned AR phone, pointing it at the walls. Afterwards every camera finds its own position from one picture, and AR phones keep checking themselves against the map while they walk. Needs the detection worker.</p>
+            <div class="panel">
               <div class="row" style="align-items:flex-end">
-                <label class="field">Survey phone (AR mode) <select id="svCam" style="min-width:160px"></select></label>
+                <label class="field">Origin camera<select id="acOrigin" style="min-width:180px"></select></label>
+                <label class="field">Walker height (m)<input id="acH" type="number" step="0.01" value="1.70" style="width:120px"></label>
               </div>
-              <div class="row" style="margin-top:12px"><button class="btn btn-primary" id="svStart"><svg class="i"><use href="#i-play"/></svg>Start walk</button><button class="btn" id="svBuild"><svg class="i"><use href="#i-check"/></svg>Finish &amp; build</button><span class="grow"></span><button class="btn btn-ghost btn-danger" id="svClear">Clear map</button></div>
-              <div id="svStatus" class="note" style="margin-top:10px"></div>
+              <div class="row" style="margin-top:14px"><button class="btn btn-primary" id="acStart"><svg class="i"><use href="#i-play"/></svg>Start</button><button class="btn" id="acApply" disabled><svg class="i"><use href="#i-check"/></svg>Apply</button><button class="btn btn-ghost" id="acStop">Stop</button></div>
+              <div id="acStatus"></div>
             </div>
           </div>
-          <div class="card">
-            <div class="card-h"><h3 class="card-t"><svg><use href="#i-target"/></svg>Floor points</h3></div>
-            <div class="card-b">
-              <p class="note">Optional. Tape marks on the floor at these coordinates (metres); each camera must see 4 or more of them.</p>
+
+          <div class="sec" id="ptCard">
+            <h2>Floor points</h2>
+            <p class="note">Optional. Tape marks on the floor at these coordinates in metres. Each camera must see four or more.</p>
+            <div class="panel">
               <table class="t" id="ptTable"></table>
-              <div class="row" style="margin-top:12px"><button class="btn btn-sm" id="ptAdd"><svg class="i"><use href="#i-plus"/></svg>Point</button><button class="btn btn-sm" id="ptSq">Add 2×2 m square</button><span class="grow"></span><button class="btn btn-sm btn-primary" id="ptSave">Save layout</button></div>
+              <div class="row" style="margin-top:14px"><button class="btn" id="ptAdd"><svg class="i"><use href="#i-plus"/></svg>Add point</button><button class="btn" id="ptSq">Add 2 × 2 m square</button><span class="grow"></span><button class="btn btn-primary" id="ptSave">Save</button></div>
             </div>
           </div>
-          <div class="card">
-            <div class="card-h"><h3 class="card-t"><svg><use href="#i-map"/></svg>Floors</h3></div>
-            <div class="card-b">
-              <p class="note">One row per floor, with the height of its floor surface above the ground floor (metres). Cameras and people are placed on the floor they stand on; people on another floor are shown as “↑ 1 floor up”.</p>
+
+          <div class="sec" id="flCard">
+            <h2>Floors</h2>
+            <p class="note">One row per floor, with the height of its floor above the ground floor in metres. People on another floor show as “1 floor up”.</p>
+            <div class="panel">
               <table class="t" id="flTable"></table>
-              <div class="row" style="margin-top:12px"><button class="btn btn-sm" id="flAdd"><svg class="i"><use href="#i-plus"/></svg>Floor</button><span class="grow"></span><button class="btn btn-sm btn-primary" id="flSave">Save layout</button></div>
+              <div class="row" style="margin-top:14px"><button class="btn" id="flAdd"><svg class="i"><use href="#i-plus"/></svg>Add floor</button><span class="grow"></span><button class="btn btn-primary" id="flSave">Save</button></div>
             </div>
           </div>
         </div>
       </div>
-    </section>
+    </div>
+  </section>
 
-    <!-- ======================================================= LATENCY -->
-    <section class="page" id="page-latency">
-      <div class="ph"><div><h1>Latency</h1><p>Where the time goes between a camera capturing a frame and another phone drawing the person. Last 400 samples.</p></div>
-        <div class="acts"><button class="btn" id="latReset">Reset stats</button></div></div>
+  <!-- ======================================================= PERFORMANCE -->
+  <section class="page" id="page-latency">
+    <div class="wrap">
+      <div class="ph"><div><h1>Performance</h1><p>Time from a phone's camera to the person appearing on another phone.</p></div>
+        <div class="acts"><button class="btn" id="latReset">Reset</button></div></div>
       <div class="card" style="margin-bottom:16px">
-        <div class="card-h"><h3 class="card-t"><svg><use href="#i-pulse"/></svg>End-to-end delay, last 2 minutes</h3><span class="grow"></span><span class="badge" id="latBadge">target ≤ 150 ms</span></div>
-        <div class="card-b"><div class="chartwrap"><svg id="latChart" role="img" aria-label="End-to-end delay over the last 2 minutes"></svg><div class="tip" id="latTip"></div></div>
-          <div class="small muted" style="margin-top:8px">Each bar is one second: the 95th percentile of capture → shown on another phone (or capture → hub when only one phone is connected). Dashed line: 150 ms target.</div></div>
+        <div class="card-h"><h3 class="card-t">Delay, last 2 minutes</h3><span class="grow"></span><span class="badge" id="latBadge">target 150 ms</span></div>
+        <div class="card-b"><div class="chartwrap"><svg id="latChart" role="img" aria-label="End-to-end delay over the last 2 minutes"></svg><div class="tip" id="latTip"></div></div></div>
       </div>
       <div class="two">
         <div class="card">
-          <div class="card-h"><h3 class="card-t"><svg><use href="#i-chip"/></svg>Per stage (ms)</h3></div>
+          <div class="card-h"><h3 class="card-t">Where the time goes (ms)</h3></div>
           <div class="card-b"><table class="lat" id="lat"></table>
-            <div class="small muted" style="margin-top:10px">Bar = median, tick = 95th percentile.</div></div>
+            <div class="small muted" style="margin-top:10px">Bar is the middle value, tick is the 95th percentile.</div></div>
         </div>
         <div class="card">
-          <div class="card-h"><h3 class="card-t"><svg><use href="#i-rec"/></svg>Session recording</h3></div>
+          <div class="card-h"><h3 class="card-t">Session recording</h3></div>
           <div class="card-b">
-            <p class="note">Saves everything the cameras send — frames included — to <code>data/sessions/</code>. Replay it later with no phones: <code>node scripts/replay.js data/sessions/&lt;time&gt;</code></p>
-            <div class="row"><button class="btn" id="recBtn2"><svg class="i" style="color:var(--destructive)"><use href="#i-rec"/></svg><span>Record session</span></button></div>
-            <div class="note" id="recInfo" style="margin:12px 0 0"></div>
+            <p class="note">Saves everything the phones send, pictures included, to <code>data/sessions/</code>. Replay it later with <code>node scripts/replay.js</code>.</p>
+            <div class="row"><button class="btn" id="recBtn2"><svg class="i"><use href="#i-rec"/></svg><span>Record session</span></button></div>
+            <div class="note small" id="recInfo" style="margin:12px 0 0"></div>
           </div>
         </div>
       </div>
-    </section>
-  </div>
-</div>
+    </div>
+  </section>
+</main>
+
+<nav class="tabs bottom">
+  <button class="navi on" data-view="overview">Live</button>
+  <button class="navi" data-view="cameras">Cameras</button>
+  <button class="navi" data-view="calibration">Setup</button>
+  <button class="navi" data-view="latency">Performance</button>
+</nav>
+
+<dialog id="joinDlg">
+  <div class="dh"><h3>Add a phone</h3><button class="btn btn-sm btn-ghost btn-icon" id="joinClose" title="Close"><svg class="i"><use href="#i-x"/></svg></button></div>
+  <div id="joinSlot"></div>
+</dialog>
 
 <script src="/js/vendor/qrcode.min.js"></script>
 <script src="/js/eye-client.js"></script>
@@ -476,32 +532,60 @@ const esc = (s) => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;
 const icon = (n, style = '') => `<svg class="i" style="${style}"><use href="#i-${n}"/></svg>`;
 
 // ---------------------------------------------------------------- navigation, theme
-const TITLES = { overview: 'Overview', cameras: 'Cameras', calibration: 'Calibration', latency: 'Latency' };
+const TITLES = { overview: 'Live', cameras: 'Cameras', calibration: 'Setup', latency: 'Performance' };
+let curView = null, curSec = 'mkCard';
+function showSec(id) {
+  if (!document.querySelector(`.sec#${id}`)) return;
+  curSec = id;
+  document.querySelectorAll('.sec').forEach(s => s.classList.toggle('on', s.id === id));
+  document.querySelectorAll('#subnav button').forEach(b => b.classList.toggle('on', b.dataset.sec === id));
+}
+function moveInk() {
+  const b = document.querySelector('#tabs .navi.on'), ink = $('ink');
+  if (b) { ink.style.left = b.offsetLeft + 'px'; ink.style.width = b.offsetWidth + 'px'; }
+}
 function show(view, focus) {
+  if (focus === 'joinCard') return openJoin();
   if (!TITLES[view]) view = 'overview';
-  document.querySelectorAll('.page').forEach(p => p.classList.toggle('on', p.id === 'page-' + view));
-  document.querySelectorAll('.navi[data-view]').forEach(n => n.classList.toggle('on', n.dataset.view === view && (n.dataset.focus || '') === (focus || '')));
-  $('crumb').textContent = TITLES[view];
-  document.body.classList.remove('navopen');
-  const camsEl = $('cams');
-  const camsSlot = view === 'cameras' ? $('camsPageSlot') : $('camsOverviewSlot');
-  if (camsEl && camsSlot && camsEl.parentNode !== camsSlot) camsSlot.appendChild(camsEl);
-  if (focus) { const el = $(focus); if (el) { el.scrollIntoView({ behavior: 'smooth', block: 'center' }); el.animate([{ boxShadow: '0 0 0 3px var(--ring)' }, { boxShadow: 'var(--surface-shadow)' }], { duration: 1400 }); } }
-  else $('scroll').scrollTop = 0;
-  if (location.hash.slice(1) !== view) history.replaceState(null, '', '#' + view);
-  if (view === 'latency') drawLatChart();
+  const swap = () => {
+    curView = view;
+    document.querySelectorAll('.page').forEach(p => p.classList.toggle('on', p.id === 'page-' + view));
+    document.querySelectorAll('.navi[data-view]').forEach(n => n.classList.toggle('on', n.dataset.view === view));
+    moveInk();
+    document.title = 'Eye · ' + TITLES[view];
+    const camsEl = $('cams'), slot = view === 'cameras' ? $('camsPageSlot') : $('camsOverviewSlot');
+    if (camsEl && slot && camsEl.parentNode !== slot) slot.appendChild(camsEl);
+    if (view === 'calibration' && focus) showSec(focus);
+    $('scroll').scrollTop = 0;
+    if (location.hash.slice(1) !== view) history.replaceState(null, '', '#' + view);
+    if (view === 'latency') drawLatChart();
+  };
+  if (document.startViewTransition && curView && curView !== view) document.startViewTransition(swap); else swap();
 }
 addEventListener('hashchange', () => show(location.hash.slice(1)));
-document.querySelectorAll('.navi[data-view]').forEach(n => n.onclick = () => show(n.dataset.view, n.dataset.focus));
-$('addCamBtn').onclick = () => show('overview', 'joinCard');
-$('openCamsTab').onclick = () => show('cameras');
-$('openCalTab').onclick = () => show('calibration');
-$('navScrim').onclick = () => document.body.classList.remove('navopen');
-$('navToggle').onclick = () => document.body.classList.toggle(matchMedia('(max-width: 900px)').matches ? 'navopen' : 'collapsed');
+addEventListener('resize', moveInk);
+document.querySelectorAll('.navi[data-view]').forEach(n => n.onclick = () => show(n.dataset.view));
+document.querySelectorAll('#subnav button').forEach(b => b.onclick = () => showSec(b.dataset.sec));
+
+// The join code is one block: it sits on the empty map until a phone connects, and in a dialog afterwards.
+function placeJoin() {
+  const to = $('joinDlg').open || world.cams.length ? $('joinSlot') : $('emptyJoin');
+  if ($('joinBody').parentNode !== to) to.appendChild($('joinBody'));
+}
+function openJoin() { $('joinDlg').showModal(); placeJoin(); }
+$('addCamBtn').onclick = openJoin;
+$('joinClose').onclick = () => $('joinDlg').close();
+$('joinDlg').addEventListener('close', placeJoin);
+$('joinDlg').addEventListener('click', (e) => { if (e.target === $('joinDlg')) $('joinDlg').close(); });
+
+$('menuBtn').onclick = (e) => { e.stopPropagation(); $('menu').classList.toggle('open'); };
+$('menu').addEventListener('click', (e) => { if (!e.target.closest('#simBtn, #themeBtn')) $('menu').classList.remove('open'); e.stopPropagation(); });
+addEventListener('click', () => $('menu').classList.remove('open'));
+addEventListener('keydown', (e) => { if (e.key === 'Escape') $('menu').classList.remove('open'); });
 
 let C = {};  // map colours, read from the CSS theme
 function readColors() { const s = getComputedStyle(document.documentElement); for (const k of ['map-bg', 'map-grid', 'map-axis', 'map-label', 'map-faint', 'map-wall', 'map-ink', 'sim-wall', 'cam', 'person', 'person-ring', 'muted-foreground', 'primary', 'accent', 'warning', 'border', 'foreground']) C[k] = s.getPropertyValue('--' + k).trim(); }
-function setTheme(t) { document.documentElement.dataset.theme = t; localStorage.setItem('eye-theme', t); $('themeBtn').innerHTML = icon(t === 'dark' ? 'sun' : 'moon'); readColors(); drawLatChart(); }
+function setTheme(t) { document.documentElement.dataset.theme = t; localStorage.setItem('eye-theme', t); $('themeBtn').innerHTML = icon(t === 'dark' ? 'sun' : 'moon') + (t === 'dark' ? 'Light theme' : 'Dark theme'); readColors(); drawLatChart(); }
 $('themeBtn').onclick = () => setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
 setTheme(document.documentElement.dataset.theme || 'dark');
 const rgba = (hex, a) => { const h = hex.replace('#', ''); const n = parseInt(h.length === 3 ? h.split('').map(c => c + c).join('') : h, 16); return `rgba(${n >> 16 & 255},${n >> 8 & 255},${n & 255},${a})`; };
@@ -519,11 +603,9 @@ client.on('denied', () => {
 let simOn = false;
 client.on('config', (c) => {
   simOn = !!c.sim;
-  $('modeTag').textContent = simOn ? 'Simulation' : 'Live';
-  $('modeTag').className = 'badge dot ' + (simOn ? 'sim' : 'ok');
-  $('modeSub').textContent = simOn ? 'Simulation · virtual cameras allowed' : 'Live · real cameras';
-  $('simBtn').innerHTML = icon('flask') + `<span class="lbl">${simOn ? 'Simulation on' : 'Simulation off'}</span>`;
+  $('modeTag').hidden = !simOn;
   $('simBtn').classList.toggle('on', simOn);
+  $('simBtn').setAttribute('aria-checked', String(simOn));
 });
 $('simBtn').onclick = () => client.send({ type: 'sim', enabled: !simOn });
 $('resetLayout').onclick = () => { if (confirm('Clear the live map: remove all walls, markers and floor points?')) client.send({ type: 'reset-layout' }); };
@@ -562,39 +644,38 @@ function renderKpis() {
   const placed = cams.filter(c => c.calibrated).length;
   const live = tracks.filter(t => !t.coast), coast = tracks.length - live.length;
   const multi = live.filter(t => t.seenBy.length >= 2).length;
-  $('navCams').textContent = cams.length; $('camsBadge').textContent = `${cams.length} camera${cams.length === 1 ? '' : 's'}`; $('navPeople').textContent = live.length; $('peopleBadge').textContent = `${live.length} live${coast ? ` · ${coast} last seen` : ''}`;
-  $('kCams').innerHTML = `${cams.length}`;
-  $('kCamsSub').innerHTML = !cams.length ? 'none connected' : placed === cams.length ? `<span class="badge ok">${icon('check', 'width:12px;height:12px')}all on the map</span>`
-    : `<span class="badge warn">${cams.length - placed} not on the map</span> ${placed} placed`;
-  $('kPeople').innerHTML = `${live.length}`;
-  $('kPeopleSub').innerHTML = !tracks.length ? 'nobody in view' : `${multi} seen by 2+ cameras${coast ? ` · <span class="badge">${coast} last seen</span>` : ''}`;
-  const d = new Date();
-  $('summary').textContent = `${d.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' })} · ${cams.length} camera${cams.length === 1 ? '' : 's'} · ${live.length} ${live.length === 1 ? 'person' : 'people'} tracked` + (simOn ? ' · simulation on' : '');
-  $('ovCol').classList.toggle('nocams', !cams.length);
+  $('navCams').textContent = cams.length || ''; $('camsBadge').textContent = cams.length || '';
+  $('peopleBadge').textContent = live.length || coast ? `${live.length} now${coast ? `, ${coast} last seen` : ''}` : '';
+  $('kCams').textContent = cams.length;
+  $('kCamsSub').innerHTML = !cams.length ? 'none connected' : placed === cams.length ? 'all on the map' : `<span class="badge warn">${cams.length - placed} not on the map</span>`;
+  $('kPeople').textContent = live.length;
+  $('kPeopleSub').textContent = !tracks.length ? 'nobody in view' : `${multi} seen by 2 or more`;
+  if (!denied) $('summary').textContent = '';
   $('tClearWalls').hidden = !((layout && layout.walls) || []).length;
+  placeJoin();
   renderCalStatus(); renderAccuracyKpi(); renderGuide();
 }
 function renderLatencyKpi() {
   const e = lastStats.e2e_display, h = lastStats.capture_to_hub;
   const s = e || h;
   if (!s) { $('kE2e').innerHTML = '—'; $('kE2eSub').textContent = 'no frames yet'; return; }
-  const over = s.p95 > 150;
   $('kE2e').innerHTML = `${Math.round(s.p95)}<small>ms</small>`;
-  $('kE2eSub').innerHTML = `<span class="badge ${over ? 'warn' : 'ok'}">${icon(over ? 'alert' : 'check', 'width:12px;height:12px')}${over ? 'over' : 'within'} 150 ms</span> ${e ? 'to another phone' : 'to the hub'}`;
+  $('kE2eSub').innerHTML = s.p95 > 150 ? '<span class="badge warn">over 150 ms</span>' : e ? 'phone to phone' : 'phone to hub';
 }
 /** The number that matters most: how far off are the phones? From the accuracy check if one was made, else from walking. */
 function renderAccuracyKpi() {
   const a = aim.between || aim.same, r = lastStats.refind_cm;
   const cm = a ? a.median : r ? r.p50 : null;
   $('kAcc').innerHTML = cm == null ? '—' : `${cm < 10 ? cm.toFixed(1) : Math.round(cm)}<small>cm</small>`;
-  $('kAccSub').innerHTML = cm == null ? 'not measured yet' : `<span class="badge ${cm <= 15 ? 'ok' : cm <= 30 ? 'warn' : 'bad'}">${cm <= 15 ? 'good' : cm <= 30 ? 'fair' : 'poor'}</span> ${a ? (aim.between ? 'between phones, measured' : 'one phone with itself') : 'drift found while walking'}`;
+  const from = a ? (aim.between ? 'measured between phones' : 'one phone with itself') : 'drift while walking';
+  $('kAccSub').innerHTML = cm == null ? 'not measured yet' : cm <= 15 ? from : `<span class="badge ${cm <= 30 ? 'warn' : 'bad'}">${from}</span>`;
 }
 /** Setup guide: ticks itself off, and points at the first thing still to do. */
 function renderGuide() {
   const cams = world.cams.filter(c => !c.sim), placed = cams.filter(c => c.calibrated).length, mk = ((layout && layout.markers) || []).length;
   const steps = [
-    [cams.length > 0, 'Connect a phone', cams.length ? `${cams.length} connected` : 'Scan the QR code and start AR mode', () => show('overview', 'joinCard')],
-    [cams.length > 0 && placed === cams.length, 'Place every phone', !cams.length ? 'The first AR phone sets the origin' : `${placed} of ${cams.length} on the map`, () => show('overview', 'calCard')],
+    [cams.length > 0, 'Connect a phone', cams.length ? `${cams.length} connected` : 'Scan the QR code and start AR mode', openJoin],
+    [cams.length > 0 && placed === cams.length, 'Place every phone', !cams.length ? 'The first AR phone sets the origin' : `${placed} of ${cams.length} on the map`, () => show('cameras')],
     [!!survey.built || mk >= 2, 'Teach it the rooms', [survey.built ? 'room scan ready' : '', mk ? `${mk} marker${mk === 1 ? '' : 's'}` : ''].filter(Boolean).join(', ') || 'Scan the rooms, stick up markers, or both', () => show('calibration', survey.available === false ? 'mkCard' : 'svCard')],
     [!!(aim.between || aim.same), 'Check the accuracy', aim.between || aim.same ? `${(aim.between || aim.same).median} cm` : 'Aim at a spot from two places', () => show('calibration', 'aimCard')],
   ];
@@ -630,15 +711,16 @@ function loadStats() {
       : '<tr><td class="muted">No frames yet. Connect a camera or run <code>node scripts/bench.js</code>.</td></tr>';
     recording = j.recording;
     const on = recording && recording.on;
+    $('recLive').hidden = !on; if (on) $('recLive').querySelector('span').textContent = `Recording ${recording.secs}s`;
     for (const b of [$('recBtn'), $('recBtn2')]) { b.querySelector('span').textContent = on ? `Stop recording · ${recording.secs}s` : 'Record session'; b.classList.toggle('on', !!on); }
-    $('recInfo').innerHTML = recording && recording.dir ? `<span class="badge ${on ? 'bad dot' : 'ok'}">${on ? 'recording' : 'saved'}</span> <code>data/sessions/${esc(recording.dir)}</code> · ${recording.messages} messages · ${recording.frames} frames · ${recording.mb} MB` : 'Not recording.';
+    $('recInfo').innerHTML = recording && recording.dir ? `<span class="badge ${on ? 'bad' : ''}">${on ? 'recording' : 'saved'}</span> <code>data/sessions/${esc(recording.dir)}</code> · ${recording.messages} messages · ${recording.frames} frames · ${recording.mb} MB` : 'Not recording.';
     renderLatencyKpi(); renderAccuracyKpi(); renderRefind();
     if ($('page-latency').classList.contains('on')) drawLatChart();
   }).catch(() => {});
 }
 setInterval(loadStats, 1000); loadStats();
 const toggleRec = () => { client.send({ type: 'record', on: !(recording && recording.on) }); setTimeout(loadStats, 200); };
-$('recBtn').onclick = toggleRec; $('recBtn2').onclick = toggleRec;
+$('recBtn').onclick = toggleRec; $('recBtn2').onclick = toggleRec; $('recLive').onclick = toggleRec;
 $('latReset').onclick = () => { client.send({ type: 'stats-reset' }); latHist.length = 0; setTimeout(loadStats, 200); };
 
 function drawLatChart() {
@@ -710,7 +792,7 @@ function loadInfo() {
     if (key !== joinLinks.map(l => l.url).join()) { joinLinks = links; joinIdx = 0; showJoin(); }
     const st = info.ngrok, g = info.gpu || {};
     const det = g.ready ? `<span class="badge ok dot">ready</span> ${esc(g.device || 'GPU')}${g.ms ? ' · ' + g.ms + ' ms' : ''}${detRate ? ' · ' + detRate.toFixed(0) + ' pictures/s' : ''}`
-      : g.status === 'off' || g.status === 'missing' ? '<span class="badge">off</span> phones detect on their own'
+      : g.status === 'off' || g.status === 'missing' ? 'Phones detect on their own'
       : `<span class="badge warn">${esc(g.status || 'starting')}</span> loading models…`;
     const pubDash = info.public ? info.public + '/' + k : '';
     const net = st === 'running' ? `<span class="badge ok dot">ngrok</span> <a href="${esc(pubDash)}" target="_blank" style="color:var(--primary)">${esc(info.public)}</a>`
@@ -755,14 +837,7 @@ function trackText(c) {
 }
 function renderCalStatus() {
   const cams = world.cams || [];
-  const placed = cams.filter(c => c.calibrated).length;
-  $('calBadge').textContent = `${placed} / ${cams.length} placed`;
-  $('calBadge').className = 'badge ' + (!cams.length ? '' : placed === cams.length ? 'ok' : 'warn');
-  $('calList').innerHTML = cams.length ? cams.map(c => {
-    const cls = c.calibrated ? '' : ' coast';
-    return `<div class="prow"><span class="pd${cls}" style="background:${c.calibrated ? 'var(--success)' : 'transparent'};border-color:var(--warning);box-shadow:none"></span><b>${esc(camLabel(c))}</b>` +
-      `<span class="pv" title="${esc(trackText(c))}" style="grid-column:2/-1">${esc(trackText(c))}</span></div>`;
-  }).join('') : '<div class="emptyline">No cameras connected yet.</div>';
+  $('calCard').hidden = !(cams.some(c => !c.calibrated && !c.ar) || (lastAutocal && lastAutocal.active));
   const m = lastAutocal;
   $('ovAcStart').disabled = !cams.length;
   $('ovAcApply').disabled = !m || !m.active || (m.solved || []).length < 2;
@@ -935,7 +1010,7 @@ function drawCamOverlay(el, c) {
       ctx.stroke();
     }
     const lbl = `${(d.cls || 'person').toUpperCase()} ${Math.round((d.score || 0) * 100)}%`;
-    ctx.font = '600 11px "JetBrains Mono", ui-monospace, monospace';
+    ctx.font = '600 11px "Segoe UI Variable Text", -apple-system, Roboto, sans-serif';
     const tw = ctx.measureText(lbl).width + 8;
     ctx.fillStyle = '#FFD400'; ctx.fillRect(x, Math.max(0, y - 16), tw, 16);
     ctx.fillStyle = '#111'; ctx.fillText(lbl, x + 4, Math.max(12, y - 4));
@@ -1024,19 +1099,23 @@ function renderCams() {
     const detNow = Math.max(seen, (c.preview || []).length);
     const kv = (k, v) => `<div><span>${k}</span><b>${esc(v)}</b></div>`;
     el.querySelector('.meta').innerHTML = (c.pose ? kv('Position', `${c.pose.C[0].toFixed(2)}, ${c.pose.C[1].toFixed(2)} m`) + kv('Height', `${c.pose.C[2].toFixed(2)} m`) : '') +
-      kv('Detection', `${c.fps || 0} fps`) + kv('Sees now', `${detNow} ${detNow === 1 ? 'person' : 'people'}`) + kv('Video', c.res || '—') + `<div style="grid-column:1/-1"><span>Tracking</span><b>${esc(trackText(c))}</b></div>` +
+      kv('Detection', `${c.fps || 0} fps`) + kv('Sees now', `${detNow} ${detNow === 1 ? 'person' : 'people'}`) + kv('Video', c.res || '—') + `<div class="trk" style="grid-column:1/-1"><span>Tracking</span><b>${esc(trackText(c))}</b></div>` +
       (c.pose ? '' : `<div class="hint">${icon('alert', 'width:13px;height:13px;vertical-align:-2px')} ${c.ar ? 'Look at a marker or a scanned wall with it. No markers? Point it at the same person as another phone for 3 s.' : 'Show it a marker, run Auto-calibrate, or use floor calibration.'}</div>`);
     drawCamOverlay(el, c);
   }
-  if (!world.cams.length) box.innerHTML = '<div class="card"><div class="card-b note" style="margin:0">No cameras yet. Open <b>Add a camera</b> and scan the QR code with a phone.</div></div>';
+  if (!world.cams.length) box.innerHTML = '<div class="card"><div class="card-b note" style="margin:0">No phones connected. Press <b>Add phone</b> and scan the code.</div></div>';
   else { const p = box.querySelector(':scope > .card:not(.cam)'); if (p) p.remove(); }
 }
 function renderTracks() {
   const name = (id) => camLabel(id);
   const tr = world.tracks.slice().sort((a, b) => (a.coast - b.coast) || a.id - b.id);
-  $('tracks').innerHTML = tr.length ? tr.map(t => `<div class="prow"><span class="pd${t.coast ? ' coast' : ''}"></span><b>Person ${t.id}</b>` +
-    `<span class="pv">${t.self ? `with ${esc(name(t.self))}${t.seenBy.length ? ' · seen by ' + t.seenBy.map(name).map(esc).join(', ') : ''}` : t.coast ? `last seen ${(t.stale / 1000).toFixed(0)} s ago${t.lastBy ? ' by ' + esc(name(t.lastBy)) : ''}` : 'seen by ' + (t.seenBy.map(name).map(esc).join(', ') || '—')}</span>` +
-    `<span class="pp">${floorsOf().length > 1 ? esc(floorAt(t.z).name) + ' · ' : ''}${t.x.toFixed(1)}, ${t.y.toFixed(1)}${t.sk3 ? ' · 3D' : ''}</span></div>`).join('') : '<div class="emptyline">Nobody tracked right now.</div>';
+  const html = tr.length ? tr.map(t => `<div class="prow"><span class="pd${t.coast ? ' coast' : ''}"></span><b>Person ${t.id}</b>` +
+    `<span class="pp">${floorsOf().length > 1 ? esc(floorAt(t.z).name) + ' · ' : ''}${t.x.toFixed(1)}, ${t.y.toFixed(1)} m</span>` +
+    `<span class="pv">${t.self ? `with ${esc(name(t.self))}${t.seenBy.length ? ' · seen by ' + t.seenBy.map(name).map(esc).join(', ') : ''}` : t.coast ? `last seen ${(t.stale / 1000).toFixed(0)} s ago${t.lastBy ? ' by ' + esc(name(t.lastBy)) : ''}` : 'seen by ' + (t.seenBy.map(name).map(esc).join(', ') || '—')}</span></div>`).join('') : '<div class="emptyline">Nobody tracked right now.</div>';
+  const box = $('tracks'), ids = tr.map(t => t.id).join();
+  if (box._ids === ids && tr.length) { const t = document.createElement('template'); t.innerHTML = html; [...t.content.children].forEach((n, i) => { if (box.children[i].innerHTML !== n.innerHTML) box.children[i].innerHTML = n.innerHTML; }); }
+  else if (box._h !== html) box.innerHTML = html;
+  box._ids = ids; box._h = html;
 }
 
 // ---------------------------------------------------------------- map
@@ -1086,14 +1165,15 @@ function draw(now) {
   if (!r.width || !r.height) return; // map hidden (another page)
   if (cv.width !== Math.round(r.width * dpr) || cv.height !== Math.round(r.height * dpr)) { cv.width = Math.round(r.width * dpr); cv.height = Math.round(r.height * dpr); }
   fit();
-  const lw = dpr, mono = (wt, px) => `${wt} ${px * dpr}px "JetBrains Mono", ui-monospace, monospace`;
+  const lw = dpr, mono = (wt, px) => `${Math.min(600, wt)} ${px * dpr}px "Segoe UI Variable Text", -apple-system, Roboto, "Segoe UI", sans-serif`;
   const w = client.predictedWorld ? client.predictedWorld() : world;
   ctx.fillStyle = C['map-bg']; ctx.fillRect(0, 0, cv.width, cv.height);
-  // 1 m grid
+  // a dot every metre
   const [gx0, gy1] = S2W(0, 0), [gx1, gy0] = S2W(cv.width, cv.height);
-  ctx.lineWidth = lw;
-  for (let x = Math.floor(gx0); x <= gx1; x++) { const [u] = W2S(x, 0); ctx.strokeStyle = x === 0 ? C['map-axis'] : C['map-grid']; ctx.beginPath(); ctx.moveTo(u, 0); ctx.lineTo(u, cv.height); ctx.stroke(); }
-  for (let y = Math.floor(gy0); y <= gy1; y++) { const [, v] = W2S(0, y); ctx.strokeStyle = y === 0 ? C['map-axis'] : C['map-grid']; ctx.beginPath(); ctx.moveTo(0, v); ctx.lineTo(cv.width, v); ctx.stroke(); }
+  for (let x = Math.floor(gx0); x <= gx1; x++) for (let y = Math.floor(gy0); y <= gy1; y++) {
+    const [u, v] = W2S(x, y);
+    ctx.fillStyle = x === 0 || y === 0 ? C['map-axis'] : C['map-grid']; ctx.fillRect(u - lw, v - lw, 2 * lw, 2 * lw);
+  }
   // simulator walls (only while Simulation is ON): dashed, never part of the live map
   ((simLayout && simLayout.walls) || []).forEach(wl => {
     const a = W2S(wl[0], wl[1]), b = W2S(wl[2], wl[3]);
@@ -1139,10 +1219,7 @@ function draw(now) {
       const a0 = sp.yaw - hfov * 0.5, a1 = sp.yaw + hfov * 0.5;
       const pL = W2S(sp.C[0] + Math.cos(a0) * rangeM, sp.C[1] + Math.sin(a0) * rangeM);
       const pR = W2S(sp.C[0] + Math.cos(a1) * rangeM, sp.C[1] + Math.sin(a1) * rangeM);
-      const grad = ctx.createRadialGradient(u, v, 4 * lw, u, v, rangeM * view.k);
-      grad.addColorStop(0, rgba(C.cam, 0.16));
-      grad.addColorStop(1, rgba(C.cam, 0.02));
-      ctx.fillStyle = grad;
+      ctx.fillStyle = rgba(C.cam, 0.055);
       ctx.beginPath(); ctx.moveTo(u, v);
       for (let i = 0; i <= 12; i++) {
         const ang = a0 + (a1 - a0) * (i / 12);
@@ -1150,7 +1227,7 @@ function draw(now) {
         ctx.lineTo(pt[0], pt[1]);
       }
       ctx.closePath(); ctx.fill();
-      ctx.strokeStyle = rgba(C.cam, 0.42); ctx.lineWidth = lw;
+      ctx.strokeStyle = rgba(C.cam, 0.16); ctx.lineWidth = lw;
       ctx.beginPath(); ctx.moveTo(pL[0], pL[1]); ctx.lineTo(u, v); ctx.lineTo(pR[0], pR[1]); ctx.stroke();
     }
     if (c.pose.foot && c.pose.foot.length > 2) { // optional near floor intersection dashed hint
@@ -1163,7 +1240,7 @@ function draw(now) {
       ctx.lineTo(u + Math.cos(sp.yaw) * 18 * lw, v - Math.sin(sp.yaw) * 18 * lw); ctx.stroke();
     }
     ctx.fillStyle = C['map-bg']; ctx.beginPath(); ctx.arc(u, v, 8 * lw, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = C.cam; ctx.beginPath(); ctx.arc(u, v, 6 * lw, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = C.cam; ctx.beginPath(); ctx.arc(u, v, 5 * lw, 0, Math.PI * 2); ctx.fill();
     ctx.fillStyle = C['map-label']; ctx.font = mono(600, 12);
     ctx.fillText(camLabel(c), u + 11 * lw, v + 4 * lw);
     ctx.fillStyle = C['map-faint']; ctx.font = mono(400, 11);
@@ -1182,7 +1259,7 @@ function draw(now) {
     if (opt.lines && !t.coast) for (const cid of t.seenBy) {
       const c = w.cams.find(c => c.id === cid); if (!c || !c.pose) continue;
       const [cu, cv2] = W2S(c.pose.C[0], c.pose.C[1]);
-      ctx.strokeStyle = rgba(C.cam, 0.55); ctx.setLineDash([4 * lw, 4 * lw]); ctx.lineWidth = lw;
+      ctx.strokeStyle = rgba(C.cam, 0.3); ctx.setLineDash([4 * lw, 4 * lw]); ctx.lineWidth = lw;
       ctx.beginPath(); ctx.moveTo(cu, cv2); ctx.lineTo(u, v); ctx.stroke(); ctx.setLineDash([]);
     }
     const tr = trails.get(t.id);
@@ -1198,8 +1275,7 @@ function draw(now) {
       ctx.fillStyle = C['map-faint']; ctx.fillText(`Person ${t.id} · last seen ${(t.stale / 1000).toFixed(0)}s${ftag}`, u + 11 * lw, v - 9 * lw);
       return;
     }
-    const pulse = 0.5 + 0.5 * Math.sin(now / 200);
-    ctx.fillStyle = rgba(C.person, 0.14 + 0.14 * pulse); ctx.beginPath(); ctx.arc(u, v, Math.max(10 * lw, t.w / 2 * view.k + 6 * lw), 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = rgba(C.person, 0.16); ctx.beginPath(); ctx.arc(u, v, Math.max(10 * lw, t.w / 2 * view.k + 6 * lw), 0, Math.PI * 2); ctx.fill();
     ctx.strokeStyle = C.person; ctx.lineWidth = 2 * lw; ctx.beginPath(); ctx.moveTo(u, v); ctx.lineTo(u + t.vx * view.k, v - t.vy * view.k); ctx.stroke();
     ctx.fillStyle = C.person; ctx.strokeStyle = C['person-ring']; ctx.lineWidth = 1.5 * lw;
     ctx.beginPath(); ctx.arc(u, v, 6 * lw, 0, Math.PI * 2); ctx.fill(); ctx.stroke();

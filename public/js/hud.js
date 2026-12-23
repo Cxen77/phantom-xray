@@ -8,7 +8,7 @@
 (function () {
   'use strict';
   const G = window.Geom;
-  const YEL = '#FFD400', CYAN = '#3CF0FF', RED = '#FF4D5E';
+  const YEL = '#FFD400', CYAN = '#e4e4e7', RED = '#FF4D5E';
   const EDGES = [[5, 6], [5, 7], [7, 9], [6, 8], [8, 10], [5, 11], [6, 12], [11, 12], [11, 13], [13, 15], [12, 14], [14, 16], [0, 5], [0, 6]];
 
   // generic silhouette when no real outline is available (s: 0..1 left->right, t: 0..1 bottom->top)
@@ -22,21 +22,23 @@
     return [bx + (tx - bx) * t, by + (ty - by) * t];
   }
 
-  const FONT = '"Hanken Grotesk", system-ui, sans-serif';
+  const FONT = '"Segoe UI Variable Text", -apple-system, Roboto, "Segoe UI", sans-serif';
   function pill(ctx, x, y, w, h, r) { ctx.beginPath(); if (ctx.roundRect) ctx.roundRect(x, y, w, h, r); else ctx.rect(x, y, w, h); }
-  /** Rounded label whose bottom centre is at (x, y); pushed inwards so it never runs out of the picture. */
-  function label(ctx, x, y, text, color, lw, bg) {
-    ctx.font = `700 ${Math.round(lw * 6.8)}px ${FONT}`;
-    const w = ctx.measureText(text).width + lw * 9, h = lw * 11, t = ctx.getTransform();
+  /** Label whose bottom centre is at (x, y), pushed inwards so it never runs out of the picture.
+   *  Dark plate, white words; `mark` (a colour) shows as a small dot: yellow for a person. */
+  function label(ctx, x, y, text, color, lw, mark) {
+    ctx.font = `600 ${Math.round(lw * 9.5)}px ${FONT}`;
+    const dot = mark ? lw * 8 : 0, w = ctx.measureText(text).width + lw * 11 + dot, h = lw * 16, t = ctx.getTransform();
     if (Math.abs(t.b) < 1e-6 && t.a > 0) {   // not turned: the edges of the picture are known
       const x0 = -t.e / t.a + lw * 2, x1 = (ctx.canvas.width - t.e) / t.a - lw * 2, y0 = -t.f / t.d + lw * 2;
       if (w < x1 - x0) x = Math.max(x0 + w / 2, Math.min(x1 - w / 2, x));
       y = Math.max(y0 + h, y);
     }
-    ctx.fillStyle = bg || 'rgba(0,0,0,0.65)';
-    pill(ctx, x - w / 2, y - h, w, h, h / 2); ctx.fill();
-    ctx.fillStyle = color; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillText(text, x, y - h / 2);
+    ctx.fillStyle = 'rgba(12,12,13,0.86)';
+    pill(ctx, x - w / 2, y - h, w, h, lw * 4); ctx.fill();
+    if (mark) { ctx.fillStyle = mark; ctx.beginPath(); ctx.arc(x - w / 2 + lw * 7.5, y - h / 2, lw * 2.4, 0, Math.PI * 2); ctx.fill(); }
+    ctx.fillStyle = '#fff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(text, x + dot / 2, y - h / 2);
     return { x: x - w / 2, y: y - h, w, h };
   }
 
@@ -307,7 +309,7 @@
     (world.cams || []).forEach(c => {
       if (!c.pose || c.id === selfId) return;
       const [u, v] = tf(c.pose.C[0], c.pose.C[1]);
-      if (c.pose.foot && c.pose.foot.length > 2) { ctx.fillStyle = 'rgba(60,240,255,0.14)'; poly(ctx, c.pose.foot.map(p => tf(p[0], p[1]))); ctx.fill(); }
+      if (c.pose.foot && c.pose.foot.length > 2) { ctx.fillStyle = 'rgba(228,228,231,0.14)'; poly(ctx, c.pose.foot.map(p => tf(p[0], p[1]))); ctx.fill(); }
       ctx.fillStyle = CYAN; ctx.beginPath(); ctx.arc(u, v, lw * 2, 0, Math.PI * 2); ctx.fill();
     });
     (world.tracks || []).forEach(t => {

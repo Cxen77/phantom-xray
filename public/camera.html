@@ -13,31 +13,28 @@
   #xrRoot { position: fixed; inset: 0; display: none; }
   #xrCanvas { position: absolute; inset: 0; width: 100%; height: 100%; }
   #reticle { position: absolute; left: 50%; top: 50%; width: 34px; height: 34px; margin: -17px; border: 2px solid var(--yel); border-radius: 50%; display: none; pointer-events: none; }
-  #aimBox { position: fixed; left: 50%; bottom: calc(env(safe-area-inset-bottom) + 28px); transform: translateX(-50%); width: min(92vw, 420px); padding: 12px 14px; background: #0b0e15d9; border: 1px solid #ffffff1a; border-radius: 14px; color: #fff; z-index: 6; display: none; text-align: center; font: 14px var(--font-sans); }
-  #aimBox button { height: 46px; padding: 0 26px; font-size: 16px; margin-top: 10px; }
+  #aimBox { position: fixed; left: 50%; bottom: calc(env(safe-area-inset-bottom) + 28px); transform: translateX(-50%); width: min(92vw, 420px); padding: 12px 14px; background: #111113f2; border: 0; border-radius: 12px; color: #fff; z-index: 6; display: none; text-align: center; font: 14px var(--font-sans); }
+  #aimBox button { height: 46px; width: 100%; font-size: 15px; margin-top: 10px; }
   #aimCross { position: absolute; left: 50%; top: 50%; width: 44px; height: 44px; margin: -22px; display: none; pointer-events: none;
     background: linear-gradient(#ff4d5e,#ff4d5e) 50% 0/2px 18px no-repeat, linear-gradient(#ff4d5e,#ff4d5e) 50% 100%/2px 18px no-repeat, linear-gradient(#ff4d5e,#ff4d5e) 0 50%/18px 2px no-repeat, linear-gradient(#ff4d5e,#ff4d5e) 100% 50%/18px 2px no-repeat; }
   #reticle::after { content: ''; position: absolute; left: 50%; top: 50%; width: 4px; height: 4px; margin: -2px; background: var(--yel); border-radius: 50%; }
-  .bar { position: fixed; left: 0; right: 0; top: 0; padding: calc(env(safe-area-inset-top) + 6px) 8px 6px; display: flex; gap: 6px;
-         align-items: center; background: linear-gradient(#000c, #0000); z-index: 5; flex-wrap: wrap; }
-  .status { font: 500 13px var(--font-sans); color: #e6e9ee; flex: 1 1 200px; min-width: 0; line-height: 1.4; cursor: pointer; }
-  .status b { color: var(--yel); }
-  .chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
-  .chip { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border-radius: 999px; background: #0b0e15cc; border: 1px solid #ffffff1f; font: 600 13px var(--font-sans); white-space: nowrap; }
-  .chip i { width: 8px; height: 8px; border-radius: 50%; background: #8a93a3; } .chip.ok i { background: #65c98c; } .chip.warn i { background: #e8b45e; } .chip.bad i { background: #fd736f; }
-  .chip.yel { background: var(--yel); color: #111; border-color: transparent; }
-  .sdetail { margin-top: 6px; padding: 7px 10px; border-radius: 10px; background: #0b0e15cc; font: 500 11.5px/1.5 var(--font-mono); color: #c5ccd8; }
-  .hintbar { position: fixed; left: 50%; bottom: calc(env(safe-area-inset-bottom) + 28px); transform: translateX(-50%); width: max-content; max-width: min(92vw, 420px); padding: 12px 18px; border-radius: 14px; background: #0b0e15e6; border: 1px solid #ffffff24;
-    color: #fff; font: 600 16px/1.35 var(--font-sans); text-align: center; z-index: 5; pointer-events: none; }
-  .hintbar small { display: block; margin-top: 3px; font: 500 13px/1.4 var(--font-sans); color: #c5ccd8; }
+  .bar { position: fixed; left: 0; right: 0; top: 0; padding: calc(env(safe-area-inset-top) + 8px) 8px 8px; display: flex; gap: 6px; align-items: flex-start; z-index: 5; flex-wrap: wrap; }
+  .status { font: 500 13px var(--font-sans); color: #ededef; flex: 1 1 150px; min-width: 0; line-height: 1.4; cursor: pointer; }
+  .status b { color: var(--yel); font-weight: 600; }
+  .sbar { display: inline-flex; flex-wrap: wrap; align-items: center; column-gap: 12px; row-gap: 2px; min-height: 38px; max-width: 100%; padding: 8px 12px; border-radius: 10px; background: #111113eb; white-space: nowrap; }
+  .sbar span { color: #a1a1aa; } .sbar .nm { color: #ededef; font-weight: 600; } .sbar .warn { color: #e5a94f; } .sbar .yel { color: var(--yel); font-weight: 600; }
+  .sdetail { margin-top: 6px; padding: 8px 12px; border-radius: 10px; background: #111113eb; font: 500 11.5px/1.6 var(--font-mono); color: #a1a1aa; }
+  .hintbar { position: fixed; left: 50%; bottom: calc(env(safe-area-inset-bottom) + 24px); transform: translateX(-50%); width: max-content; max-width: min(92vw, 420px); padding: 13px 18px; border-radius: 12px; background: #111113f2;
+    color: #fff; font: 600 15px/1.35 var(--font-sans); letter-spacing: -.01em; text-align: center; z-index: 5; pointer-events: none; animation: rise .25s var(--ease); }
+  .hintbar small { display: block; margin-top: 3px; font: 400 13px/1.45 var(--font-sans); letter-spacing: 0; color: #a1a1aa; }
+  @keyframes rise { from { opacity: 0; transform: translate(-50%, 6px); } }
   .choice { display: grid; gap: 4px; } .choice small { font-size: 12.5px; line-height: 1.45; color: var(--muted-foreground); }
-  .primary.second { background: var(--secondary); color: var(--foreground); border: 1px solid var(--border); }
-  .pill { font: 600 13px var(--font-sans); height: 40px; padding: 0 14px; border-radius: 999px; border: 1px solid #ffffff26; background: #0b0e15b3;
-         color: #fff; -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); }
-  .pill:active { transform: translateY(1px); }
-  .pill.on { background: var(--primary); color: var(--primary-foreground); border-color: transparent; }
-  #calib, #xrMark { position: fixed; left: 8px; right: 8px; top: calc(env(safe-area-inset-top) + 70px); padding: 14px 16px; background: #0b0e15d9; border: 1px solid #ffffff1a; border-radius: 14px;
-           -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); color: #fff; z-index: 6; display: none; font: 14px var(--font-sans); pointer-events: none; max-width: 520px; }
+  .primary.second { background: transparent; color: var(--foreground); border: 1px solid var(--input); }
+  .pill { font: 500 13px var(--font-sans); height: 38px; padding: 0 14px; border-radius: 10px; border: 0; background: #111113eb; color: #ededef; transition: transform .1s var(--ease); }
+  .pill:active { transform: scale(.97); }
+  .pill.on { background: #ededef; color: #0a0a0b; font-weight: 600; }
+  #calib, #xrMark { position: fixed; left: 8px; right: 8px; top: calc(env(safe-area-inset-top) + 70px); padding: 14px 16px; background: #111113f2; border: 0; border-radius: 12px;
+           color: #fff; z-index: 6; display: none; font: 14px var(--font-sans); pointer-events: none; max-width: 520px; }
   #calib button, #xrMark button { pointer-events: auto; }
   .crow { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
   .big { font-size: 17px; font-weight: 600; } .big span { color: var(--yel); }
@@ -60,8 +57,8 @@
 <body>
 <div id="start" class="startscreen">
   <div class="card">
-    <div class="logo">EYE<span>·</span></div>
-    <p class="muted">See people through walls: whoever any phone sees appears here in <b style="color:var(--yel)">yellow</b>, even when a wall hides them from you.</p>
+    <div class="logo">eye<span>·</span></div>
+    <p class="muted">People your other phones can see show up here in <b style="color:var(--yel);font-weight:600">yellow</b>, even behind walls.</p>
     <label>Camera name <input id="nameIn" maxlength="20" placeholder="CAM-1"></label>
     <div class="choice" id="arChoice" hidden><button id="arBtn" class="primary">Start AR mode</button><small>For walking around. The phone always knows where it is.</small></div>
     <div class="choice"><button id="go" class="primary">Start as fixed camera</button><small>For a phone on a stand, or one without AR.</small></div>
@@ -635,8 +632,8 @@ function statusBar(cam, trackText, cm) {
   const world = client ? client.world : { tracks: [] }, on = client && client.connected, tr = world.tracks || [];
   const hidden = tr.filter(t => !t.seenBy.includes(id) && t.self !== id).length, people = tr.length;
   const place = !cam ? ['bad', 'Not on the map'] : cm != null ? [cm <= 15 ? 'ok' : cm <= 30 ? 'warn' : 'bad', `±${Math.max(1, cm).toFixed(0)} cm`] : ['ok', 'On the map'];
-  return `<div class="chips"><span class="chip ${on ? 'ok' : 'bad'}"><i></i>${on ? $e(S.name) : 'Reconnecting…'}</span><span class="chip ${place[0]}"><i></i>${place[1]}</span>` +
-    `<span class="chip">${people} ${people === 1 ? 'person' : 'people'}</span>${hidden ? `<span class="chip yel">${hidden} hidden</span>` : ''}</div>` +
+  return `<div class="sbar"><span class="nm${on ? '' : ' warn'}">${on ? $e(S.name) : 'Reconnecting…'}</span><span class="${place[0] === 'ok' ? '' : 'warn'}">${place[1]}</span>` +
+    `<span>${people} ${people === 1 ? 'person' : 'people'}</span>${hidden ? `<span class="yel">${hidden} hidden</span>` : ''}</div>` +
     (statusOpen ? `<div class="sdetail">${statusLine(cam, trackText)}</div>` : '');
 }
 const $e = (s) => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -662,17 +659,17 @@ function statusLine(cam, trackText) {
 }
 function drawHudBanner(c2d, W, H, lw, border, title, sub) {
   c2d.save();
-  c2d.font = `700 ${Math.round(lw * 7)}px "Hanken Grotesk", system-ui, sans-serif`;
+  c2d.font = `700 ${Math.round(lw * 7)}px system-ui, sans-serif`;
   const w1 = c2d.measureText(title).width;
-  c2d.font = `600 ${Math.round(lw * 5.2)}px "Hanken Grotesk", system-ui, sans-serif`;
+  c2d.font = `600 ${Math.round(lw * 5.2)}px system-ui, sans-serif`;
   const w = Math.min(W - lw * 8, Math.max(w1, c2d.measureText(sub || '').width) + lw * 12), h = lw * 26;
   const x = (W - w) / 2, y = H * 0.42;
   c2d.fillStyle = 'rgba(0,0,0,0.78)'; c2d.fillRect(x, y, w, h);
   c2d.strokeStyle = border; c2d.lineWidth = lw; c2d.strokeRect(x, y, w, h);
   c2d.textAlign = 'center'; c2d.textBaseline = 'middle';
-  c2d.font = `700 ${Math.round(lw * 6.8)}px "Hanken Grotesk", system-ui, sans-serif`;
+  c2d.font = `700 ${Math.round(lw * 6.8)}px system-ui, sans-serif`;
   c2d.fillStyle = border; c2d.fillText(title, W / 2, y + h * 0.34, w - lw * 6);
-  c2d.font = `600 ${Math.round(lw * 5.2)}px "Hanken Grotesk", system-ui, sans-serif`;
+  c2d.font = `600 ${Math.round(lw * 5.2)}px system-ui, sans-serif`;
   c2d.fillStyle = '#ddd'; c2d.fillText(sub || '', W / 2, y + h * 0.70, w - lw * 6);
   c2d.restore();
 }
@@ -872,7 +869,7 @@ function drawXR(cam, info) {
     drawHudBanner(xctx, W, H, lw, '#FF4D5E', 'This link is not valid', authDeniedMsg);
   } else if (cam) {
     hits = HUD.drawGhosts(xctx, cam, world, id, lw, now, localDets, { floorZ: G.floorOf(cam, client && client.layout && client.layout.floors) });
-    const ms = Math.min(W, H) * 0.34, lift = $('xrHint').hidden ? 0 : 110 * W / innerWidth;       // clear of the instruction at the bottom
+    const ms = Math.min(W, H) * 0.34, lift = $('xrHint').hidden ? 0 : 100 * W / innerWidth;       // clear of the instruction at the bottom
     if (S.mini && !aimT) HUD.drawMinimap(xctx, cam, world, layout, id, W - ms - lw * 6, H - ms - lw * 6 - lift, ms, lw);
   }
   const hasPts = !!(layout && layout.points && layout.points.length);

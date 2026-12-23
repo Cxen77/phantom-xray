@@ -51,11 +51,11 @@ flowchart LR
 
 ## How accurate is it?
 
-**Nothing below was measured with real phones yet.** Run the *Accuracy check* on the Calibration page to get the number for your phones and rooms.
+**Nothing below was measured with real phones yet.** Run the *Accuracy check* on the Setup page (Accuracy) to get the number for your phones and rooms.
 
 | What | Result | Measured on |
 |---|---|---|
-| Position of a phone that finds itself from the room scan | middle 5.1 cm, 95% within 8.0 cm, worst 9 cm; direction 1.1° | real recorded pictures (TUM RGB-D), **simulated** ARCore drift, real hub, worker and phone page (`scripts/e2e.js`) |
+| Position of a phone that finds itself from the room scan | middle 5.1–5.5 cm, 95% within 8–9 cm, worst 10 cm; direction 1.1–1.5° (three runs) | real recorded pictures (TUM RGB-D), **simulated** ARCore drift, real hub, worker and phone page (`scripts/e2e.js`) |
 | The same phone placed only once, no corrections | middle 14.1 cm, worst 27 cm | same run |
 | Room scan, one picture | 56 of 60 found, middle 1.9 cm, worst 9 cm (SIFT: 24 of 60) | real recorded pictures (`scripts/bench_reloc.py`) |
 | Self-placed markers | 10.7 cm after one walk, 7.2 cm there and back, 3.7 cm with three phones | simulation only |
@@ -110,7 +110,7 @@ Choose whichever alignment workflow fits your deployment:
 | Mode | Devices | Setup | Accuracy & Behavior |
 |---|---|---|---|
 | **AR Mode + Online Loop Closure** | Android Chrome (ARCore WebXR over HTTPS) | Tap **Start AR mode** (`camera-access` + `depth-sensing`) | Markerless 6-DoF tracking; auto-places first phone at `(0, 0)`, aligns multi-phone teams via mutual sightings, and corrects VIO drift with online RGB-D keyframes. |
-| **Room scan** | Any camera / phone after 1 AR walk | Dashboard → Calibration → **Room scan** | Walk through the rooms once with an AR phone. Other phones then find themselves from one picture, and AR phones keep correcting their drift. |
+| **Room scan** | Any camera / phone after 1 AR walk | Dashboard → Setup → **Room scan** | Walk through the rooms once with an AR phone. Other phones then find themselves from one picture, and AR phones keep correcting their drift. |
 | **Walk-Around Auto-Calibrate** | Fixed / handheld cameras | Dashboard → **Auto-calibrate** | One or more people walk through shared camera views for 30–60 s; RANSAC + 2D similarity chaining aligns all cameras and heights. |
 | **EYE Markers + IMU** | All phones (incl. iOS Safari) | Dashboard → **Tracking markers** → Print | Markers place themselves when an AR phone walks past. Every later sighting puts a phone back on the map; the motion sensor bridges the time between sightings. |
 | **Floor Calibration** | Fixed tripods | Tap 4+ measured floor points `(x, y)` | Homography calibration for stationary setups (~5–15 cm); IMU allows panning. |
