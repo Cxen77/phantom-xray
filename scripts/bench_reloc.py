@@ -12,36 +12,16 @@ import time
 import cv2
 import numpy as np
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+sys.path[:0] = [os.path.dirname(os.path.abspath(__file__)), os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")]
+import tum
+from tum import K, load
+
 root, kind = sys.argv[1], sys.argv[2]
 NQ, DRIFT = int(sys.argv[3]) if len(sys.argv) > 3 and sys.argv[3].isdigit() else 60, "drift" in sys.argv
-OFFSET = float(next((a[3:] for a in sys.argv if a.startswith('dt=')), 0))      # seconds between the picture and motion-capture clocks
-K = np.array([[517.3, 0, 318.6], [0, 516.5, 255.3], [0, 0, 1]])
-DIST = np.array([0.2624, -0.9531, -0.0054, 0.0026, 1.1633])
 
 
 def sequence(name):
-    d = os.path.join(root, name)
-    d = os.path.join(d, os.listdir(d)[0])
-    rows = lambda f: [ln.split() for ln in open(os.path.join(d, f)) if not ln.startswith("#")]
-    g = np.array([[float(v) for v in r] for r in rows("groundtruth.txt")])
-    out = []
-    for t, f in rows("rgb.txt"):
-        t = float(t) + OFFSET
-        i = int(np.clip(np.searchsorted(g[:, 0], t), 1, len(g) - 1))
-        a, b = g[i - 1], g[i]
-        if b[0] - a[0] > 0.05:
-            continue
-        u = np.clip((t - a[0]) / (b[0] - a[0]), 0, 1)
-        C, q = a[1:4] * (1 - u) + b[1:4] * u, a[4:] * (1 - u) + b[4:] * u * np.sign(a[4:] @ b[4:])
-        x, y, z, w = q / np.linalg.norm(q)
-        Rwc = np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)], [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)], [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]])
-        out.append((os.path.join(d, f), Rwc.T, C))
-    return out
-
-
-def load(p):
-    return cv2.undistort(cv2.imread(p), K, DIST)
+    return tum.sequence(root, name)
 
 
 if kind == "dump":                       # for scripts/e2e.js: undistorted pictures and true poses of both recordings

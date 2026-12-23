@@ -18,6 +18,7 @@ import cv2
 import numpy as np
 
 import bundle
+import seqloc
 from survey import MIN_BASELINE, SurveyMap, k_from_fov, kmat
 
 SIDE = 800                 # pictures are compared at this size (longest side)
@@ -25,6 +26,7 @@ NKP = 1024                 # features per picture
 NEIGH = 6                  # key images each new one is matched with
 TOP = 6                    # key images compared with a query
 MIN_INL = 25
+LINK_POS, LINK_ROT = (0.005, 0.015), (0.10, 0.15)      # a phone's error over one step: metres + per metre, degrees + per metre
 
 
 class RoomMap(SurveyMap):
@@ -40,6 +42,7 @@ class RoomMap(SurveyMap):
         self.kind = "aliked"
         self.root = root
         self.lock = threading.Lock()
+        self.phones = seqloc.Followers()
         self._empty()
         if root:
             os.makedirs(root, exist_ok=True)
@@ -80,9 +83,12 @@ class RoomMap(SurveyMap):
         return m[:, 0], m[:, 1]
 
     # ------------------------------------------------------------------ scan
-    def add_frame(self, img, K, R, C):
+    def add_frame(self, img, K, R, C, own=None):
+        """R, C: pose in the map. own: the same moment in the phone's own tracking, (name of the tracking run, R, position); it has no
+        jumps when the phone's place in the map is corrected during the scan."""
         kp, desc, size = self._features(img)
-        f = {"K": tuple(float(v) for v in K), "R": np.asarray(R, np.float64).reshape(3, 3), "C": np.asarray(C, np.float64).reshape(3), "kp": kp, "desc": desc, "size": size}
+        f = {"K": tuple(float(v) for v in K), "R": np.asarray(R, np.float64).reshape(3, 3), "C": np.asarray(C, np.float64).reshape(3), "kp": kp, "desc": desc, "size": size,
+             "own": (str(own[0]), np.asarray(own[1], np.float64).reshape(3, 3), np.asarray(own[2], np.float64).reshape(3)) if own else None}
         with self.lock:
             prev, n = list(self.frames), len(self.frames)
             self.frames.append(f)
@@ -94,7 +100,7 @@ class RoomMap(SurveyMap):
         added = 0
         for _, i in sorted(cand)[:NEIGH]:
             ia, ib = self._glue(prev[i], f)
-            keep = self._epipolar(prev[i], f, ia, ib)
+            keep = self._epipolar(prev[i], f, ia, ib, 25.0)           # loosely: after a long walk the poses are off; build() looks again
             if keep.sum() >= 12:
                 with self.lock:
                     self.pairs.append((i, n, ia[keep], ib[keep]))
@@ -117,7 +123,11 @@ class RoomMap(SurveyMap):
         return np.abs(np.sum(n * rb, 1)) / np.linalg.norm(rb, axis=1) * b["K"][0] < px
 
     def build(self, adjust=True):
-        """Turn the scan into a map. The key image poses are refined together with the points (bundle.py)."""
+        """Turn the scan into a map. The key image poses are refined together with the points (bundle.py).
+
+        The phone's drift is held out of the map in two ways. What ties the poses is the motion from one key image to the next, not
+        the place the phone believed it was at (as in LaMAR, 2022). And after every round all matches are looked at again with the
+        better poses, so good ones that a drifted pose had ruled out come back (as in Keystone, 2026)."""
         t0 = time.time()
         with self.lock:
             frames, pairs = [dict(f) for f in self.frames], list(self.pairs)
@@ -128,17 +138,22 @@ class RoomMap(SurveyMap):
         off = np.cumsum([0] + [len(f["kp"]) for f in frames])
         pid = np.full(off[-1], -1, np.int32)
         if pairs:
-            off, fid, groups = bundle.tracks(frames, pairs)
+            links = self._links(frames)
             uv = np.vstack([f["kp"] for f in frames]).astype(np.float64)
-            for limit in ((14.0, 5.0, 3.0) if adjust else ()):
+            for limit in ((25.0, 10.0, 5.0, 3.0) if adjust else ()):
+                off, fid, groups = bundle.tracks(frames, self._agreeing(frames, pairs, limit))
+                if not groups:
+                    break
                 X, op, oi = bundle.triangulate(groups, uv, fid, frames, limit)
                 if len(X) < 60:
                     break
-                R, C, X, px = bundle.adjust(frames, X, op, oi, uv, fid)
+                R, C, X, px = bundle.adjust(frames, X, op, oi, uv, fid, s_pos=0.5, s_yaw=5.0, links=links)
                 for k, f in enumerate(frames):
                     f["R"], f["C"] = R[k], C[k]
-            X, op, oi = bundle.triangulate(groups, uv, fid, frames, 3.0 if adjust else 4.0)
-            pid[oi] = op
+            off, fid, groups = bundle.tracks(frames, self._agreeing(frames, pairs, 3.0 if adjust else 6.0))
+            if groups:
+                X, op, oi = bundle.triangulate(groups, uv, fid, frames, 3.0 if adjust else 4.0)
+                pid[oi] = op
             moved = float(np.median([np.linalg.norm(f["C"] - f["C0"]) for f in frames]))
         with self.lock:
             self.points = np.array(X, np.float32).reshape(-1, 3)
@@ -146,9 +161,34 @@ class RoomMap(SurveyMap):
             for f, g in zip(self.frames, frames):
                 f.update({k: g[k] for k in ("R", "C", "R0", "C0")})
             self.built_at, self.index = time.time(), None
+        self.phones.clear()                                           # their pictures were solved in the old map
         self.save()
         return {"frames": len(frames), "pairs": len(pairs), "points": len(X), "secs": round(time.time() - t0, 2),
                 "moved_cm": round(100 * moved, 1), "px": round(px, 2) if px else None}
+
+    def _agreeing(self, frames, pairs, px):
+        out = []
+        for i, j, a, b in pairs:
+            k = self._epipolar(frames[i], frames[j], a, b, px)
+            if k.sum() >= 12:
+                out.append((i, j, a[k], b[k]))
+        if not out:                                                   # nothing agrees: bundle.tracks still needs a list to work on
+            out = [(0, 0, np.zeros(0, int), np.zeros(0, int))]
+        return out
+
+    @staticmethod
+    def _links(frames):
+        """The motion from each key image to the next one of the same walk, as the phone measured it (bundle.adjust)."""
+        out, last = [], {}
+        for j, f in enumerate(frames):
+            run, R, C = f.get("own") or ("", f["R0"], f["C0"])
+            if run in last:
+                i, Ri, Ci = last[run]
+                d = float(np.linalg.norm(C - Ci))
+                if d < 4.0:
+                    out.append((i, j, R @ Ri.T, Ri @ (C - Ci), LINK_POS[0] + LINK_POS[1] * d, np.radians(LINK_ROT[0] + LINK_ROT[1] * d)))
+            last[run] = (j, R, C)
+        return out
 
     # ------------------------------------------------------------------ find a camera
     def _candidates(self, q, prior):
@@ -221,9 +261,11 @@ class RoomMap(SurveyMap):
         cost = float(np.minimum(every, 16.0).sum())                   # over all matches, so dropping awkward ones does not pay
         return {"R": R, "C": C, "K": lens(p), "inliers": int(len(k)), "rms": rms, "sp": sp, "st": st, "x": x[k], "cost": cost}
 
-    def relocalize(self, img, K=None, fov=None, prior=None, up=None):
+    def relocalize(self, img, K=None, fov=None, prior=None, up=None, track=None):
+        """track: (name of the phone's tracking run, its R and position in its own frame at this picture): the picture is then solved
+        together with the last ones of the same run (seqloc.py)."""
         with self.lock:
-            P, pid, frames = self.points, self.pid, self.frames
+            P, pid, frames, built = self.points, self.pid, self.frames, self.built_at
         if len(P) < 50:
             return {"error": "no survey map yet"}
         h, w = img.shape[:2]
@@ -231,6 +273,11 @@ class RoomMap(SurveyMap):
         q = {"kp": kp, "desc": desc, "size": size}
         if len(kp) < 40:
             return {"error": "picture too plain", "matches": 0}
+        phone = self.phones.get(track[0]) if track and K is not None else None
+        if phone:
+            A, at = np.asarray(track[1], np.float64).reshape(3, 3), np.asarray(track[2], np.float64)
+            guess = phone.predict(A, at)
+            prior = {"R": guess[0], "C": guess[1]} if guess else prior
         obs = {}                                                      # feature -> {map point: votes}
         tried = 0
         for n, i in enumerate(self._candidates(q, prior)):
@@ -242,7 +289,7 @@ class RoomMap(SurveyMap):
             tried += 1
             if n >= 2 and len(obs) > 250:
                 break
-        if len(obs) < MIN_INL:
+        if len(obs) < (MIN_INL if not phone else 8):
             return {"error": f"too few matches with the map ({len(obs)})", "matches": len(obs)}
         fi = np.array(list(obs))
         pi = np.array([max(v, key=v.get) for v in obs.values()])
@@ -258,20 +305,40 @@ class RoomMap(SurveyMap):
             bf = float(np.degrees(2 * np.arctan(max(w, h) / 2 / best["K"][0]))) if best else None
             if best and not 35 < bf < 125:
                 best = None
-        if not best or best["inliers"] < MIN_INL or best["inliers"] < 0.25 * len(obs):
-            return {"error": "no consistent pose", "matches": len(obs), "inliers": best["inliers"] if best else 0}
-        span = np.ptp(best["x"], axis=0) / np.array([w, h])
-        if span.max() < 0.25 or best["sp"] > 0.30:
-            return {"error": "matches too close together for a sure position", "matches": len(obs), "inliers": best["inliers"]}
-        if up is not None and float(best["R"][:, 2] @ np.asarray(up)) < np.cos(np.radians(4)):
-            return {"error": "solution does not agree with gravity", "matches": len(obs), "inliers": best["inliers"]}
+        if phone:
+            with phone.lock:
+                alone = best if best and self._refuse(best, len(obs), w, h, up) is None else None
+                r = phone.add(A, at, K, X, x, alone)
+                if built != self.built_at:
+                    return {"error": "the map was just rebuilt"}
+            if not r:
+                return {"error": "does not agree with the last pictures" if alone else "no consistent pose", "matches": len(obs), "inliers": best["inliers"] if best else 0}
+            # neighbouring pictures share the map's errors, so never claim better than 2 cm / 0.25 degrees (scripts/bench_track.py)
+            return {"R": r["R"].tolist(), "C": r["C"].tolist(), "fov": None, "K": [float(v) for v in K], "inliers": r["inliers"], "matches": len(obs),
+                    "sp": round(float(np.hypot(r["sp"], 0.02)), 4), "st": round(float(np.hypot(r["st"], np.radians(0.25))), 5), "views": tried, "joint": r["n"]}
+        why = self._refuse(best, len(obs), w, h, up)
+        if why:
+            return {"error": why, "matches": len(obs), "inliers": best["inliers"] if best else 0}
         return {"R": best["R"].tolist(), "C": best["C"].tolist(), "fov": bf, "K": [float(v) for v in best["K"]], "inliers": best["inliers"], "rms": round(best["rms"], 2),
                 "matches": len(obs), "sp": round(best["sp"], 4), "st": round(best["st"], 5), "views": tried}
+
+    @staticmethod
+    def _refuse(best, matches, w, h, up):
+        """Why a solution from one picture is not good enough, or None."""
+        if not best or best["inliers"] < MIN_INL or best["inliers"] < 0.25 * matches:
+            return "no consistent pose"
+        span = np.ptp(best["x"], axis=0) / np.array([w, h])
+        if span.max() < 0.25 or best["sp"] > 0.30:
+            return "matches too close together for a sure position"
+        if up is not None and float(best["R"][:, 2] @ np.asarray(up)) < np.cos(np.radians(4)):
+            return "solution does not agree with gravity"
+        return None
 
     # ------------------------------------------------------------------ disk (plain arrays, nothing executable)
     def clear(self):
         with self.lock:
             self._empty()
+        self.phones.clear()
         if self.root:
             for name in ("room.npz", "map.npz", "frames.npz"):
                 try:
@@ -284,7 +351,8 @@ class RoomMap(SurveyMap):
             return
         with self.lock:
             F, pairs = self.frames, self.pairs
-            meta = {"kind": self.kind, "built_at": self.built_at, "frames": [{"K": f["K"], "R": f["R"].tolist(), "C": f["C"].tolist(), "R0": f.get("R0", f["R"]).tolist(), "C0": f.get("C0", f["C"]).tolist(), "size": f["size"], "n": len(f["kp"])} for f in F],
+            meta = {"kind": self.kind, "built_at": self.built_at, "frames": [{"K": f["K"], "R": f["R"].tolist(), "C": f["C"].tolist(), "R0": f.get("R0", f["R"]).tolist(), "C0": f.get("C0", f["C"]).tolist(), "size": f["size"], "n": len(f["kp"]),
+                                                                                  "own": [f["own"][0], f["own"][1].tolist(), f["own"][2].tolist()] if f.get("own") else None} for f in F],
                     "pairs": [[int(i), int(j), len(a)] for i, j, a, _ in pairs], "npid": len(self.pid)}
             cat = lambda L, shape, dt: np.concatenate(L) if L else np.zeros(shape, dt)
             tmp = os.path.join(self.root, "room.tmp.npz")
@@ -301,6 +369,7 @@ class RoomMap(SurveyMap):
             off = np.cumsum([0] + [f["n"] for f in meta["frames"]])
             kp, desc = z["kp"], z["desc"]
             self.frames = [{"K": tuple(f["K"]), "R": np.array(f["R"]), "C": np.array(f["C"]), "R0": np.array(f["R0"]), "C0": np.array(f["C0"]), "size": tuple(f["size"]), "kp": kp[off[i]:off[i + 1]],
+                            "own": (f["own"][0], np.array(f["own"][1]), np.array(f["own"][2])) if f.get("own") else None,
                             "desc": self.torch.from_numpy(desc[off[i]:off[i + 1]]).to(self.dev)} for i, f in enumerate(meta["frames"])]
             po, a, b = np.cumsum([0] + [p[2] for p in meta["pairs"]]), z["a"], z["b"]
             self.pairs = [(p[0], p[1], a[po[k]:po[k + 1]], b[po[k]:po[k + 1]]) for k, p in enumerate(meta["pairs"])]

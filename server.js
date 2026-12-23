@@ -603,10 +603,17 @@ function surveyStatus() {
     collectingName: survey.collecting && clients.get(survey.collecting) ? clients.get(survey.collecting).name : null, busy: survey.busy,
     available: gpu.status !== 'off' && gpu.status !== 'missing' && gpu.status !== 'error', lastBuild: survey.lastBuild };
 }
+/** The same moment in the phone's own tracking: joins the pictures of one walk (worker side: seqloc.py, bundle.py). */
+function ownPose(c, h) {
+  const R = nums(h.aR, 9), C = nums(h.aC, 3);
+  if (!R || !C || typeof h.run !== 'string' || !/^[\w-]{1,40}$/.test(h.run)) return [];
+  return ['run=' + encodeURIComponent(c.id + '.' + h.run), 'aR=' + R.map(v => v.toFixed(6)).join(','), 'aC=' + C.map(v => v.toFixed(4)).join(',')];
+}
 function onSurveyFrame(c, h, jpeg) {
   if (gpu.status === 'off' || gpu.status === 'missing') { if (h.kind === 'reloc') send(c, { type: 'reloc-result', req: h.req, error: 'no worker' }); return; }
   const K = nums(h.K, 4), q = [];
   if (K) q.push('K=' + K.map(v => v.toFixed(3)).join(','));
+  q.push(...ownPose(c, h));
   if (h.kind === 'survey') {
     const R = nums(h.R, 9), C = nums(h.C, 3);
     if (survey.collecting !== c.id || !K || !R || !C) return;

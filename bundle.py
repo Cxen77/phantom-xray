@@ -78,11 +78,14 @@ def triangulate(groups, uv, fid, frames, px):
     return np.vstack(X), np.concatenate(obs_p), np.concatenate(obs_i)
 
 
-def adjust(frames, X, op, oi, uv, fid, iters=12, s_pos=0.04, s_yaw=1.0, s_tilt=0.3, px=1.5):
+def adjust(frames, X, op, oi, uv, fid, iters=12, s_pos=0.04, s_yaw=1.0, s_tilt=0.3, px=1.5, links=None):
     """Move key image poses and points together until the pictures agree (Levenberg-Marquardt, Schur complement).
 
     The poses the phone reported (R0, C0) hold everything in place: position +- s_pos metres, direction +- s_yaw degrees,
     gravity +- s_tilt degrees. So the map keeps its size, its origin and its upright.
+    links: motion between two key images as the phone measured it, (i, j, turn camera j <- i, position of j seen from i, +- metres,
+    +- radians). A phone knows its last step far better than its place after a long walk: with links the place can be held loosely,
+    so the drift of the scan walk is taken out instead of being built into the map.
     Returns (R, C, X, median reprojection error in pixels)."""
     from scipy.sparse import csr_matrix
     n, m = len(frames), len(X)
@@ -106,9 +109,23 @@ def adjust(frames, X, op, oi, uv, fid, iters=12, s_pos=0.04, s_yaw=1.0, s_tilt=0
         D = np.einsum("nji,njk->nik", R, R0)
         return 0.5 * np.stack([D[:, 2, 1] - D[:, 1, 2], D[:, 0, 2] - D[:, 2, 0], D[:, 1, 0] - D[:, 0, 1]], 1)
 
+    if links:
+        li, lj = np.array([k[0] for k in links]), np.array([k[1] for k in links])
+        lM, lv = np.array([k[2] for k in links]), np.array([k[3] for k in links])
+        lwp, lwr = np.array([k[4] for k in links]) ** -2.0, np.array([k[5] for k in links]) ** -2.0
+
+    def step_error(R, C):
+        """How far the motion between linked key images is from what the phone measured: (position, turn, how much each link counts)."""
+        ep = np.einsum("nij,nj->ni", R[li], C[lj] - C[li]) - lv
+        D = np.einsum("nij,nkj,nlk->nil", R[lj], R[li], lM)
+        er = 0.5 * np.stack([D[:, 2, 1] - D[:, 1, 2], D[:, 0, 2] - D[:, 2, 0], D[:, 1, 0] - D[:, 0, 1]], 1)
+        s = np.sum(ep * ep, 1) * lwp + np.sum(er * er, 1) * lwr
+        return ep, er, s
+
     def cost(R, C, X):
         r = view(R, C, X)[0]
-        return np.sum(px * px * np.log1p(np.sum(r * r, 1) / (px * px))) + np.sum(turn_back(R) ** 2 * wa) + np.sum((C - C0) ** 2) * wc
+        E = np.sum(px * px * np.log1p(np.sum(r * r, 1) / (px * px))) + np.sum(turn_back(R) ** 2 * wa) + np.sum((C - C0) ** 2) * wc
+        return E + np.sum(9 * np.log1p(step_error(R, C)[2] / 9)) if links else E        # a link that is plainly wrong (tracking jumped) lets go
 
     E, lam = cost(R, C, X), 1e-3
     for _ in range(iters):
@@ -128,6 +145,22 @@ def adjust(frames, X, op, oi, uv, fid, iters=12, s_pos=0.04, s_yaw=1.0, s_tilt=0
         gu[:, :3] -= wa * turn_back(R)
         U[:, i3 + 3, i3 + 3] += wc
         gu[:, 3:] -= wc * (C - C0)
+        L = np.zeros((n, n, 6, 6))
+        if links:
+            ep, er, s = step_error(R, C)
+            k, v = 1 / (1 + s / 9), C[lj] - C[li]
+            Ji, Jj = np.zeros((len(li), 6, 6)), np.zeros((len(li), 6, 6))
+            vx = np.zeros((len(li), 3, 3))
+            vx[:, 0, 1], vx[:, 0, 2], vx[:, 1, 0], vx[:, 1, 2], vx[:, 2, 0], vx[:, 2, 1] = -v[:, 2], v[:, 1], v[:, 2], -v[:, 0], -v[:, 1], v[:, 0]
+            Ji[:, :3, :3], Ji[:, :3, 3:], Jj[:, :3, 3:] = np.einsum("nij,njk->nik", R[li], vx), -R[li], R[li]
+            Ji[:, 3:, :3], Jj[:, 3:, :3] = R[lj], -R[lj]
+            w6, e6 = np.concatenate([np.repeat((k * lwp)[:, None], 3, 1), np.repeat((k * lwr)[:, None], 3, 1)], 1), np.concatenate([ep, er], 1)
+            for a, Ja in ((li, Ji), (lj, Jj)):
+                gu -= add_at(a, np.einsum("nki,nk,nk->ni", Ja, w6, e6), n)
+                for b, Jb in ((li, Ji), (lj, Jj)):
+                    np.add.at(L, (a, b), np.einsum("nki,nk,nkj->nij", Ja, w6, Jb))
+            U += L[np.arange(n), np.arange(n)]
+            L[np.arange(n), np.arange(n)] = 0
         better = False
         for _try in range(6):
             Vi = np.linalg.inv(V + np.eye(3) * (lam * np.trace(V, axis1=1, axis2=2)[:, None, None] / 3 + 1e-9))
@@ -138,6 +171,7 @@ def adjust(frames, X, op, oi, uv, fid, iters=12, s_pos=0.04, s_yaw=1.0, s_tilt=0
             Ud = U.copy()
             Ud[:, np.arange(6), np.arange(6)] *= 1 + lam
             S[np.arange(n), np.arange(n)] += Ud
+            S += L
             b = gu - add_at(of, np.einsum("nij,nj->ni", Y, gv[op]), n)
             du = np.linalg.solve(S.transpose(0, 2, 1, 3).reshape(6 * n, 6 * n), b.ravel()).reshape(n, 6)
             dv = np.einsum("nij,nj->ni", Vi, gv - add_at(op, np.einsum("nji,nj->ni", W, du[of]), m))

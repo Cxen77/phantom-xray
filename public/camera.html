@@ -266,7 +266,7 @@ function relocDue(now) {
     if (!xr.align) return now - lastReloc > 1500;
     // keep checking against the map for as long as we run: often while walking, seldom while standing
     const q = xr.solver.quality();
-    return now - lastReloc > (!q || q.since > 0.8 ? 1200 : 6000);
+    return now - lastReloc > (!q || q.since > 0.4 ? 1200 : 5000);
   }
   if (tracker.source === 'markers' && now - tracker.lastFix < 3000) return false;   // markers already give the pose
   if (!tracker.cam) return now - lastReloc > 3000;
@@ -293,7 +293,7 @@ function onReloc(m) {
     if (!xr) return;
     const first = !xr.solver.sol;
     // uncertainty from the solver when it gives one, else from the number of matches
-    if (!xr.fixFromCapture(p.cap, R, C, 'map', m.sp || 0.35 / Math.sqrt(Math.max(9, m.inliers || 9)), m.st || 0.12 / Math.sqrt(Math.max(9, m.inliers || 9)))) return;
+    if (!xr.fixFromCapture(p.cap, R, C, 'map', m.sp || 0.35 / Math.sqrt(Math.max(9, m.inliers || 9)), m.st || 0.12 / Math.sqrt(Math.max(9, m.inliers || 9)), !!m.joint)) return;
     if (first) toast(`Placed from the survey map ✓ (${m.inliers} matching features)`, 3500);
   } else {
     const s = p.sw / m.w;   // result intrinsics are in pixels of the sent picture
@@ -753,18 +753,18 @@ async function startXR() {
           (f[0] * lastKey.f[0] + f[1] * lastKey.f[1] + f[2] * lastKey.f[2]) < Math.cos(12 * Math.PI / 180);
         if (moved && (!lastKey || nowI - lastKey.t > 500)) {
           keyBusy = true; lastKey = { C: C.slice(), f: f.slice(), t: nowI };
-          const K = cap.K, R = cap.cam.R;
+          const K = cap.K, R = cap.cam.R, own = xr.own(cap);
           snapshot(img, img.width, img.height, 800).then(shot => {
             if (!shot) return;
             const sx = shot.w / cap.W, sy = shot.h / cap.H;
             return client.sendImage({ kind: 'survey', K: [K.f * sx, (K.fy || K.f) * sy, K.cx * sx, K.cy * sy],
-              R: [R[0][0], R[0][1], R[0][2], R[1][0], R[1][1], R[1][2], R[2][0], R[2][1], R[2][2]], C: C.slice() }, shot.blob);
+              R: [R[0][0], R[0][1], R[0][2], R[1][0], R[1][1], R[1][2], R[2][0], R[2][1], R[2][2]], C: C.slice(), ...own }, shot.blob);
           }).finally(() => { keyBusy = false; });
         }
       }
       if (relocDue(nowI)) requestReloc(img, img.width, img.height, { kind: 'xr', K: { f: cap.K.f * img.width / cap.W, fy: (cap.K.fy || cap.K.f) * img.height / cap.H,
         cx: cap.K.cx * img.width / cap.W, cy: cap.K.cy * img.height / cap.H }, cap: { Rcx: cap.Rcx, CxRaw: cap.CxRaw, epoch: cap.epoch },
-        hint: { up: [cap.Rcx[0][1], cap.Rcx[1][1], cap.Rcx[2][1]], ...(cap.cam ? { pR: cap.cam.R[0].concat(cap.cam.R[1], cap.cam.R[2]), pC: cap.cam.C } : {}) } });
+        hint: { ...xr.own(cap), up: [cap.Rcx[0][1], cap.Rcx[1][1], cap.Rcx[2][1]], ...(cap.cam ? { pR: cap.cam.R[0].concat(cap.cam.R[1], cap.cam.R[2]), pC: cap.cam.C } : {}) } });
       if (xrDetBusy) return;
       xrDetBusy = true;
       const tCapX = client.serverNow();

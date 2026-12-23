@@ -1394,17 +1394,20 @@ class Handler(BaseHTTPRequestHandler):
         if img is None:
             return self._send_json(400, {"error": "bad image"})
         K, R, C = nums("K", 4), nums("R", 9), nums("C", 3)
+        run, aR, aC = qs.get("run", [""])[0][:80], nums("aR", 9), nums("aC", 3)      # the same moment in the phone's own tracking
+        own = (run, aR, aC) if run and aR and aC else None
         if path == "/survey/frame":
             if not (K and R and C):
                 return self._send_json(400, {"error": "K, R and C are needed"})
-            r = SURVEY.add_frame(img, K, np.array(R).reshape(3, 3), C)
+            own = (own,) if own and hasattr(SURVEY, "glue") else ()
+            r = SURVEY.add_frame(img, K, np.array(R).reshape(3, 3), C, *own)
             return self._send_json(200, dict(r, **SURVEY.status()))
         fov = nums("fov", 1)
         t0 = time.perf_counter()
         kw = {}
         if hasattr(SURVEY, "glue"):
             pr, pc, up = nums("pR", 9), nums("pC", 3), nums("up", 3)
-            kw = {"prior": {"R": pr, "C": pc} if pr and pc else None, "up": up}
+            kw = {"prior": {"R": pr, "C": pc} if pr and pc else None, "up": up, "track": own}
         r = SURVEY.relocalize(img, K=K, fov=fov[0] if fov else None, **kw)
         r["ms"] = round((time.perf_counter() - t0) * 1000.0, 1)
         r["w"], r["h"] = int(img.shape[1]), int(img.shape[0])

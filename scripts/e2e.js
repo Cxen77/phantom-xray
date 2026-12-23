@@ -3,7 +3,9 @@
 // Real: the phone page (camera.html, xr.js), the hub, the GPU worker, the room scan, every correction, the pictures and the true
 // positions (motion capture, TUM RGB-D fr1_desk and fr1_desk2). Simulated: ARCore, i.e. the true motion plus drift (scripts/fake_arcore.js).
 // 1. phone A scans the office   2. the hub builds the map   3. phone B, with its own unknown start, walks through another recording
-// and has to find itself; it is compared with the truth on every frame.
+// and has to find itself; it is compared with the truth on every frame. Errors are measured inside the map: the places of the scan
+// pictures in the map are first laid over their true places (a turn about the vertical axis and a shift), because all phones share
+// the map and where the whole of it lies in the motion-capture lab does not matter to them.
 'use strict';
 const fs = require('fs'), os = require('os'), path = require('path'), http = require('http');
 const { spawn, execFileSync } = require('child_process');
@@ -39,10 +41,25 @@ async function phone(cdp, base, name, fake) {
   await js('$("arBtn").click(); 1');
   return { js, id: await js('id'), close: () => cdp.send('Target.closeTarget', { targetId }) };
 }
+/** Turn about the vertical axis + shift that lays the scan pictures in the map over the true ones, from places (1.5 cm) and directions (0.5 degrees). */
+function fit(M, T) {
+  const P = M.map(f => f.C), Q = T.map(f => f.C);
+  const mean = (v) => [0, 1, 2].map(k => v.reduce((s, p) => s + p[k], 0) / v.length), a = mean(P), b = mean(Q); let sn = 0, cs = 0;
+  P.forEach((p, i) => { const x = p[0] - a[0], y = p[1] - a[1], u = Q[i][0] - b[0], v = Q[i][1] - b[1]; sn += (x * v - y * u) / 0.015 ** 2; cs += (x * u + y * v) / 0.015 ** 2;
+    const W = (r, c) => [0, 1, 2].reduce((s, k) => s + T[i].R[k][r] * M[i].R[k][c], 0), w = 0.5 / (0.5 * DEG) ** 2;      // lab <- map, as this picture sees it
+    sn += w * (W(1, 0) - W(0, 1)); cs += w * (W(0, 0) + W(1, 1)); });
+  const th = Math.atan2(sn, cs), c = Math.cos(th), s = Math.sin(th), turn = (p) => [c * p[0] - s * p[1], s * p[0] + c * p[1], p[2]], m = turn(a);
+  return { turn, at: (p) => turn(p).map((v, k) => v - m[k] + b[k]) };
+}
+const gap = (a, b) => 100 * Math.hypot(...a.map((v, k) => v - b[k]));
 const q = (v, p) => { const s = v.slice().sort((a, b) => a - b); return s.length ? s[Math.min(s.length - 1, Math.floor(p * s.length))] : NaN; };
 
 async function main() {
   if (!browser) throw new Error('no Edge or Chrome found (set EYE_BROWSER)');
+  try {   // this run plays in real time: answers that come late make the phone look worse than it is
+    const [use, mem] = execFileSync('nvidia-smi', ['--query-gpu=utilization.gpu,memory.used', '--format=csv,noheader,nounits'], { encoding: 'utf8' }).split(',').map(Number);
+    if (use > 40 || mem > 4000) console.log(`NOTE: another program is using the graphics card (${use}%, ${mem} MB). The numbers below are not reliable.`);
+  } catch (e) {}
   const pics = path.join(tmp, 'pics'), data = path.join(tmp, 'data'); fs.mkdirSync(pics); fs.mkdirSync(data);
   const GPU = 19000 + Math.floor(Math.random() * 500), HTTP = GPU + 1000, base = `http://localhost:${HTTP}`;
   const log = [];
@@ -67,21 +84,35 @@ async function main() {
   await until(() => a.js('!!(xr && xr.align)'), 15000, 'phone A on the map');
   viewer.send(JSON.stringify({ type: 'survey', action: 'start', cam: a.id }));
   await until(() => a.js('fakeState.done'), 90000, 'scan');
-  const A = await a.js('({ walked: fakeState.walked, log: fakeState.log.slice(-1)[0], errors: fakeState.errors })');
+  const A = await a.js('({ walked: fakeState.walked, log: fakeState.log.slice(-1)[0], keys: fakeState.keys, errors: fakeState.errors })');
   const t0 = Date.now(); viewer.send(JSON.stringify({ type: 'survey', action: 'build' }));
   await until(() => seen['survey-status'] && seen['survey-status'].built, 120000, 'map');
   const s = seen['survey-status'];
   console.log(`scan: phone A walked ${A.walked.toFixed(1)} m and had drifted ${A.log.cm.toFixed(0)} cm at the end; ${s.frames} key images, ${s.points} points, built in ${((Date.now() - t0) / 1000).toFixed(0)} s`);
   await a.close();
+  const scan = JSON.parse(execFileSync(py, ['-I', '-c', 'import sys, json, numpy; print(json.dumps([{"C": f["C"], "R": f["R"]} for f in json.loads(str(numpy.load(sys.argv[1], allow_pickle=False)["meta"]))["frames"]]))', path.join(data, 'survey', 'room.npz')], { encoding: 'utf8' }));
+  if (scan.length !== A.keys.length) throw new Error(`${A.keys.length} scan pictures taken, ${scan.length} in the map`);
+  const lab = fit(scan, A.keys);
+  console.log(`the map is off by, cm (inside the map):    median ${q(scan.map((p, i) => gap(lab.at(p.C), A.keys[i].C)), 0.5).toFixed(1)}, worst ${q(scan.map((p, i) => gap(lab.at(p.C), A.keys[i].C)), 1).toFixed(1)}`);
 
   const b = await phone(cdp, base, 'B', { url, seq: 'fr1_desk2', yaw: 1.2, shift: [3, 0.35, -2], dir: [-0.5, 0.1, 0.86], passes: 2, ...DRIFT });
   await until(() => b.js('fakeState.done'), 120000, 'walk');
   const B = await b.js('({ walked: fakeState.walked, frames: fakeState.frames, log: fakeState.log, errors: fakeState.errors, moves: xr.vioFixes })');
+  for (const r of B.log) {
+    r.lab = r.cm; r.cm = gap(lab.at(r.C), r.TC); r.once = r.once && gap(lab.at(r.once), r.TC);
+    const rows = r.R.map(lab.turn);                                     // the camera's axes, from the map into the lab
+    const tr = rows.reduce((s, v, i) => s + v[0] * r.TR[i][0] + v[1] * r.TR[i][1] + v[2] * r.TR[i][2], 0);
+    r.deg = Math.acos(Math.max(-1, Math.min(1, (tr - 1) / 2))) / DEG;
+    const ahead = (C, z) => C.map((v, k) => v + 4 * z[k]);
+    r.far = gap(ahead(lab.at(r.C), rows[2]), ahead(r.TC, r.TR[2]));
+  }
   const L = B.log, last = L.filter(r => r.w > B.walked / 2), fmt = (v) => `median ${q(v, 0.5).toFixed(1)}, 95% ${q(v, 0.95).toFixed(1)}, worst ${q(v, 1).toFixed(0)}`;
   const st = (await fetch(base + '/api/stats').then(r => r.json())).stats;
   console.log(`phone B walked ${B.walked.toFixed(1)} m; on the map for ${(100 * L.length / B.frames).toFixed(0)}% of the frames (first after ${(L.length ? L[0].w : NaN).toFixed(1)} m)`);
   console.log(`  position error, cm:                      ${fmt(L.map(r => r.cm))}`);
   console.log(`  direction error, degrees:                ${fmt(L.map(r => r.deg))}`);
+  console.log(`  a point 4 m ahead is drawn off by, cm:   ${fmt(L.map(r => r.far))}`);
+  console.log(`  position in the lab's own axes, cm:      ${fmt(L.map(r => r.lab))}`);
   console.log(`  second half of the walk, cm:             ${fmt(last.map(r => r.cm))}`);
   console.log(`  same, had it been placed only once, cm:  ${fmt(last.filter(r => r.once != null).map(r => r.once))}`);
   console.log(`  what the phone itself claims, cm:        ${fmt(L.filter(r => r.q != null).map(r => r.q))}`);

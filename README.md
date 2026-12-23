@@ -42,7 +42,7 @@ flowchart LR
 - **Outlines and skeletons:** on an NVIDIA GPU the worker uses RF-DETR-Seg (medium) for outlines and `yolo26m-pose.pt` for skeletons. A skeleton, outline and depth check (`valid_human_pose`) ignores jackets on chairs and flat pictures.
 - **Re-Identification & Persistent Memory:** Combines optical-flow CMC, `OSNet-x0.25` ONNX embeddings (`reid.onnx`), `45 s` dormant camera recovery, and a `60 s` hub gallery to preserve consistent `Person N` IDs across occlusions and turn-aways.
 - **Markers that place themselves:** stick printed markers anywhere and walk past them with one AR phone; the hub works out where they are (`lib/marker_map.js`). No measuring.
-- **Room scan:** walk through the rooms once with an AR phone. After that any phone finds itself from one picture (ALIKED + LightGlue + bundle adjustment).
+- **Room scan:** walk through the rooms once with an AR phone. After that any phone finds itself from one picture (ALIKED + LightGlue + bundle adjustment). A walking phone is placed from its last 8 pictures and its own motion between them, solved together (`seqloc.py`).
 - **Accuracy check without a tape measure:** phones aim at the same spot from a few places and the dashboard shows how far off the x-ray is (`lib/aim_test.js`).
 - **Multi-Floor Support & 3D Skeletons:** Assign floor levels (`z` heights) and triangulate multi-view skeletons in true 3D (`3D from N cameras`).
 - **Offline Browser Fallback:** If the Python worker is disabled (`EYE_GPU=0`) or unreachable, phones fall back cleanly to on-device TensorFlow.js (`MoveNet` + `BodyPix` + `COCO-SSD`).
@@ -55,12 +55,16 @@ flowchart LR
 
 | What | Result | Measured on |
 |---|---|---|
-| Position of a phone that finds itself from the room scan | middle 5.1–5.5 cm, 95% within 8–9 cm, worst 10 cm; direction 1.1–1.5° (three runs) | real recorded pictures (TUM RGB-D), **simulated** ARCore drift, real hub, worker and phone page (`scripts/e2e.js`) |
-| The same phone placed only once, no corrections | middle 14.1 cm, worst 27 cm | same run |
-| Room scan, one picture | 56 of 60 found, middle 1.9 cm, worst 9 cm (SIFT: 24 of 60) | real recorded pictures (`scripts/bench_reloc.py`) |
+| Walking phone that finds itself from the room scan: its position | middle 2.0 cm, 95% within 4.1 cm, worst 5 cm (before: 2.9 / 5.6 / 7) | real recorded pictures (TUM RGB-D), **simulated** ARCore drift, real hub, worker and phone page (`scripts/e2e.js`), errors inside the map |
+| Where it draws a point 4 m ahead (position and direction together) | middle 2.8 cm, 95% within 6.1 cm, worst 7 cm (before: 6.0 / 11.4 / 13) | same run |
+| The same phone placed only once, no corrections | middle 15–16 cm, worst 27 cm | same kind of run |
+| Room scan after a long walk (4 times the drift: the scan walk ends up to 25 cm off) | map 1.5 cm off in the middle, worst 5 cm (before: 7 cm, worst 14) | same pictures, drift simulated (`scripts/bench_track.py drift=4`) |
+| Room scan, one picture | 57 of 60 found, middle 1.8 cm, worst 10 cm (SIFT, earlier run: 24 of 60) | real recorded pictures (`scripts/bench_reloc.py`) |
 | Self-placed markers | 10.7 cm after one walk, 7.2 cm there and back, 3.7 cm with three phones | simulation only |
 | People missed by the outline model | 41 of 456 (before, with YOLO11s: 121) | COCO pictures (`scripts/bench_worker.py`) |
 | False people | 9 in pictures with people (before: 4), 5 in empty rooms (before: 9) | same pictures |
+
+"Inside the map" means: the map as a whole is laid over the motion-capture lab first. All phones share the map, so an error that moves the whole map does not move an outline. The end-to-end run plays in real time; its numbers are only good while nothing else uses the graphics card (it warns you).
 
 For the best result: put markers on both sides of each wall and next to doors, walk past them **there and back**, and scan every room. The accuracy check cannot see an error that shifts or scales the whole map; compare one known distance if that matters.
 
@@ -166,9 +170,13 @@ npm test
 .venv/bin/python test/survey_test.py       # Windows: .venv\Scripts\python.exe test\survey_test.py
 .venv/bin/python test/survey_test.py room  # the same with learned matching (needs the GPU)
 .venv/bin/python test/motion_proof_test.py
+.venv/bin/python test/seqloc_test.py       # solving the last pictures together, drift of the scan walk (no GPU)
 
 # The whole chain on a real recording: real phone page, hub and worker, simulated ARCore drift (about 1.5 minutes)
 node scripts/e2e.js data/bench/tum
+
+# How exactly a walking phone knows its place, without the hub (about 1 minute; drift=4: long scan walk, swap: other recording as map)
+.venv/bin/python scripts/bench_track.py data/bench/tum
 ```
 
 ### Performance Benchmarks & Session Replay
@@ -198,6 +206,7 @@ node scripts/bench.js --session data/sessions/<timestamp>
 ├── online_slam.py             # OnlineAnchor: single-phone background ORB + metric depth SQPnP loop closure
 ├── survey.py                  # Room scan with SIFT on the CPU (fallback)
 ├── room_map.py, bundle.py     # Room scan with learned matching, and its bundle adjustment
+├── seqloc.py                  # Places a walking phone from its last pictures and its own motion together
 ├── lib/
 │   ├── aim_test.js            # Accuracy check: phones aim at the same spot
 │   ├── align.js               # Mutual-sighting & drift alignment solver between AR and fixed cameras

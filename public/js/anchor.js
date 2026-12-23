@@ -42,9 +42,15 @@
     /**
      * One absolute sighting: at AR position q the phone was really at world position P, and the AR frame is turned by
      * theta. sp / st: how uncertain that is (metres / radians). Returns the new solution, or null if it was held back.
+     * whole: this sighting already contains all earlier ones of its kind (the hub solved the last pictures together), so it takes their place.
      */
-    add({ q, P, theta, sp = 0.05, st = 2 * DEG, src = 'marker', t = 0 }) {
+    add({ q, P, theta, sp = 0.05, st = 2 * DEG, src = 'marker', t = 0, whole = false }) {
       const o = { q: q.slice(), P: P.slice(), theta, sp, st, src, t, w: this.walked };
+      if (whole) {
+        const rest = this.obs.filter(a => a.src !== src);
+        if (!rest.length) { o.n = 1; this.obs = [o]; this.rejects = []; return this._solve(); }
+        if (rest.length < this.obs.length) { this.obs = rest; this._solve(); }        // is it in line with the other kinds (markers)?
+      }
       if (this.sol) {
         const e = this.errorAt(o), tol = this._sigma();
         const bad = e.pos > 0.12 + 3.5 * Math.hypot(sp, tol.pos) || Math.abs(e.yaw) > 4 * DEG + 3.5 * Math.hypot(st, tol.yaw);

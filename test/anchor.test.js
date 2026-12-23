@@ -98,5 +98,21 @@ ok(through(Array.from({ length: 31 }, (_, k) => [0, 1 + 0.4 * k / 30, 0]), 0.4) 
   const before = N.step([15, 0, 0], t += 33); N.remove([0.2, 0, 0]);
   ok(Math.abs(N.step([15, 0, 0], t += 33)[0] - before[0] + 0.2) < 1e-9, 'drift measured by the server is subtracted exactly');
 }
+
+// ---- 6. Fixes from the room scan that already contain the earlier ones (the hub solved the last pictures together)
+{
+  const S = new AlignSolver(), fix = (q, dx, extra) => S.add({ q, P: [q[0] + 1 + dx, q[1] + 2, q[2]], theta: 0, sp: 0.02, st: 0.005, src: 'map', whole: true, ...extra });
+  fix([0, 0, 1.4], 0.05); fix([1, 0, 1.4], 0.01);
+  ok(S.obs.length === 1 && Math.abs(S.sol.b[0] - 1.01) < 1e-9, 'a joint fix takes the place of the earlier ones, it is not averaged with them');
+  fix([1.2, 0, 1.4], 3);
+  ok(Math.abs(S.sol.b[0] - 4) < 1e-9, 'the hub decides about jumps when it is the only source');
+  const T = new AlignSolver(), mk = (q, dx) => T.add({ q, P: [q[0] + 1 + dx, q[1] + 2, q[2]], theta: 0, sp: 0.02, st: 0.01, src: 'marker' });
+  mk([0, 0, 1.4], 0); mk([2, 0, 1.4], 0);
+  const bad = T.add({ q: [2, 1, 1.4], P: [6, 3, 1.4], theta: 0, sp: 0.02, st: 0.005, src: 'map', whole: true });
+  ok(bad === null && Math.abs(T.sol.b[0] - 1) < 0.01, 'a joint fix that contradicts the markers is held back');
+  T.add({ q: [2, 1, 1.4], P: [3.02, 3, 1.4], theta: 0, sp: 0.02, st: 0.005, src: 'map', whole: true });
+  T.add({ q: [2, 1.5, 1.4], P: [3.02, 3.5, 1.4], theta: 0, sp: 0.02, st: 0.005, src: 'map', whole: true });
+  ok(T.obs.filter(o => o.src === 'map').length === 1 && T.obs.filter(o => o.src === 'marker').length === 2, 'markers and one joint fix are used together');
+}
 console.log(fails ? `\n${fails} FAILED` : '\nall anchor tests passed');
 process.exit(fails ? 1 : 0);

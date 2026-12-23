@@ -6,7 +6,7 @@
   const F = window.FAKE, D = [1, -1, -1];
   // XR axes (x, up, back) <- map axes (x, y, up):  xr = (x, z, -y)
   const toXr = (p) => [p[0], p[2], -p[1]];
-  const st = window.fakeState = { i: 0, frames: 0, done: false, walked: 0, log: [], ready: false, hold: false };
+  const st = window.fakeState = { i: 0, frames: 0, done: false, walked: 0, log: [], keys: [], ready: false, hold: false };
   let rows = null, K = null;
   const pics = new Map();
   const load = (i) => { if (i >= 0 && i < rows.length && !pics.has(i)) pics.set(i, fetch(F.url + rows[i].f).then(r => r.blob()).then(b => createImageBitmap(b, { imageOrientation: 'flipY' })).then(b => { pics.set(i, b); return b; })); };
@@ -67,17 +67,17 @@
   };
   for (const c of [window.WebGLRenderingContext, window.WebGL2RenderingContext]) if (c) c.prototype.makeXRCompatible = async () => {};
 
-  const dirErr = (R, T) => { let t = 0; for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) t += R[i][j] * T[i][j]; return Math.acos(Math.max(-1, Math.min(1, (t - 1) / 2))) * 180 / Math.PI; };
-  let first = null;
+  let first = null, key = null;
   function compare() {
+    if (typeof lastKey !== 'undefined' && lastKey && lastKey !== key) { key = lastKey; st.keys.push({ C: cur.truth.C, R: cur.truth.R }); }      // a scan picture was just taken here
     if (typeof xr === 'undefined' || !xr || !xr.align || !xrCam) return;
     const T = cur.truth, e = [0, 1, 2].map(k => xrCam.C[k] - T.C[k]);
     if (!first && xr.solver.sol) first = { a: { ...xr.align, b: xr.align.b.slice() }, w: st.walked };
     let once = null;
     if (first) {   // the same phone, had it been placed once and then left to its own tracking
-      const keep = xr._now; xr._now = first.a; const p = xr.toWorld(cur.pos); xr._now = keep; once = Math.hypot(...p.map((v, k) => v - T.C[k]));
+      const keep = xr._now; xr._now = first.a; once = xr.toWorld(cur.pos); xr._now = keep;
     }
-    st.log.push({ w: +st.walked.toFixed(2), cm: 100 * Math.hypot(...e), deg: dirErr(xrCam.R, T.R), once: once == null ? null : 100 * once, src: xr.alignSource, q: xr.quality() ? xr.quality().cm : null });
+    st.log.push({ w: +st.walked.toFixed(2), cm: 100 * Math.hypot(...e), C: xrCam.C.slice(), R: xrCam.R, TC: T.C, TR: T.R, once, src: xr.alignSource, q: xr.quality() ? xr.quality().cm : null });
   }
   function run() {
     let n = 0; const t0 = performance.now();

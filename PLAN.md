@@ -108,6 +108,21 @@ Built and tested on the GPU laptop (RTX 4060). **Not yet run with real phones.**
 - **End-to-end run** on a real recording with simulated drift (`scripts/e2e.js`).
 - **Screens**: setup guide, position error on the overview, one instruction at a time on the phone, messages now visible in AR, QR code with the Wi-Fi address instead of a virtual network card.
 
+### Round 6 (2026-12-24) — what recent papers do better, tried on our recordings
+Built and measured on recordings with simulated ARCore drift. **Not yet run with real phones.**
+
+| Idea | From | On our data | Kept |
+|---|---|---|---|
+| Solve the last pictures and the motion between them together, instead of averaging one position per picture | LaMAR, SplatTether | a point 4 m ahead: middle 6.0 → 2.8 cm, 95% 11.4 → 6.1 cm (end to end) | yes, `seqloc.py` |
+| Tie scan pictures by the motion between them, not by the place the phone reported | LaMAR | no change after a short walk; with 4 times the drift, together with the next line, the map error falls from 7 to about 2 cm | yes, `bundle.py` |
+| Look at all matches again after every round of refinement | Keystone | see above | yes, `room_map.py` |
+| Whole-scene networks (VGGT and similar) for the map | several | not tried: papers report coarser poses than feature matching when views overlap well | no |
+| 3D Gaussian Splatting map | SplatTether | not tried: needs a long training step per room | no |
+| Phones finding each other by mutual sightings | Co-located Mobile AR | already there (`lib/align.js`); the paper's frames drift by 6° in the middle, the room scan is far better | as before |
+
+- **The old accuracy check was partly wrong.** The motion-capture clock of the recordings is 10–15 ms off the picture clock (`scripts/bench_clock.py`), and errors were counted in the lab's axes instead of inside the shared map. Most of the "1° direction error" came from there. Old and new numbers in the README use the same corrected check.
+- A phone asks for a new fix after 0.4 m instead of 0.8 m.
+
 **Next:** two or three real phones: markers there and back, scan the rooms, run the accuracy check, note the number here.
 
 ### Next test on the GPU laptop
@@ -376,6 +391,11 @@ Checked today:
 - WebXR Raw Camera Access — https://immersive-web.github.io/raw-camera-access
 - Browser colocation is still experimental and vendor-specific — https://www.uploadvr.com/quest-web-browser-experimental-colocation-webxr/
 - X-ray vs cutaway vs multi-view display study (Purdue) — https://par.nsf.gov/biblio/10390192
+
+Added 2026-12-24 for round 6:
+- LaMAR: Benchmarking Localization and Mapping for Augmented Reality, ECCV 2022 — https://arxiv.org/abs/2210.10770
+- SplatTether: tightly coupled visual-inertial localization with 3D Gaussian Splatting maps — https://arxiv.org/abs/2611.35452
+- Keystone: Proper Refinement Matters More Than Accurate SfM Initialization — https://arxiv.org/abs/2611.39121
 
 Added 2026-12-05 for Phase 2b:
 - Co-located Mobile AR from Brief Mutual Sightings of Users — https://arxiv.org/pdf/2611.18679

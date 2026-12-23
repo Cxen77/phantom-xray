@@ -15,7 +15,7 @@
   const A = (typeof window !== 'undefined' && window.EyeAnchor) || require('./anchor.js');
   const S = [[1, 0, 0], [0, 0, -1], [0, 1, 0]]; // EYE axes <- XR axes  (XR: y up, -z forward)
 
-  const SCAN_CM = 5;   // typical error of the room scan itself, all over the room (measured: scripts/e2e.js)
+  const SCAN_CM = 2;   // typical error of the room scan itself, from one side of the room to the other (measured: scripts/bench_track.py)
 
   class EyeXR {
     static async supported() {
@@ -37,6 +37,7 @@
       this.turnRate = 0; this._lastFrameT = 0; this._prevR = null;
       this.guard = new A.MotionGuard(); this.solver = new A.AlignSolver(); this.floor = new A.FloorFinder();
       this.onMarkers = opts.onMarkers;   // (report) where markers are in this phone's own frame, for the hub's marker map
+      this.run = Math.random().toString(36).slice(2, 10);   // name of this tracking session, with the epoch: own()
       this.epoch = 1; this.odo = 0; this._odoPrev = null; this._room = null;   // epoch: changes when ARCore re-bases its frame
       this._ramp = null; this.residual = null; this.vioFixes = 0;
       this._imuLinEma = 0.5; this._lastImuT = 0; this._gravPrev = null;
@@ -130,6 +131,12 @@
       const R = G.mat3Mul(cap.Rcx, G.mat3T(S));
       const q = G.mat3Vec(S, cap.Cx);
       return G.camFromRC(cap.K, R, [q[0] + b[0], q[1] + b[1], q[2] + b[2]]);
+    }
+
+    /** A picture's pose in this phone's own level frame, for the hub: it solves the pictures of one walk together. */
+    own(cap) {
+      const A = G.mat3Mul(cap.Rcx, G.mat3T(S)), q = G.mat3Vec(S, cap.CxRaw.map((v, i) => v - this.guard.bias[i]));
+      return { run: this.run + '-' + cap.epoch, aR: A[0].concat(A[1], A[2]).map(v => +v.toFixed(6)), aC: q.map(v => +v.toFixed(4)) };
     }
 
     /** This device's position in its own level, metric frame (before alignment): [x, y, z]. */
@@ -259,11 +266,11 @@
      * An absolute sighting: the camera was at world pose (R cam<-world, C) at the instant the AR frame said (Rcx, Cx).
      * sp / st: its uncertainty (metres, radians). Returns true when the alignment was updated.
      */
-    alignFromWorld(R, C, Rcx, Cx, source, sp = 0.05, st = 0.02) {
+    alignFromWorld(R, C, Rcx, Cx, source, sp = 0.05, st = 0.02, whole = false) {
       // world <- XR = R^T * Rcx ; gravity is shared, so only the turn about the vertical axis is free
       const Mz = G.mat3Mul(G.mat3Mul(G.mat3T(G.orthonormal(R)), Rcx), G.mat3T(S));
       const theta = Math.atan2(Mz[1][0] - Mz[0][1], Mz[0][0] + Mz[1][1]);
-      const obs = { q: G.mat3Vec(S, Cx), P: C, theta, sp: Math.hypot(sp, 0.012), st: Math.hypot(st, 0.006), src: source };
+      const obs = { q: G.mat3Vec(S, Cx), P: C, theta, sp: Math.hypot(sp, 0.012), st: Math.hypot(st, whole ? 0 : 0.006), src: source, whole };
       // How wrong were we just before this sighting corrected us? The only honest accuracy figure there is.
       if (this.align && this.solver.sol) {
         const e = this.solver.errorAt(obs), gap = this.solver.walked - this.solver.sol.w;
@@ -284,9 +291,9 @@
     }
 
     /** Like alignFromWorld, for a picture taken a moment ago (the answer came back over the network). Void if the AR frame changed since. */
-    fixFromCapture(cap, R, C, source, sp, st) {
+    fixFromCapture(cap, R, C, source, sp, st, whole) {
       if (!cap || cap.epoch !== this.epoch) return false;
-      return this.alignFromWorld(R, C, cap.Rcx, cap.CxRaw.map((v, i) => v - this.guard.bias[i]), source, sp, st);
+      return this.alignFromWorld(R, C, cap.Rcx, cap.CxRaw.map((v, i) => v - this.guard.bias[i]), source, sp, st, whole);
     }
 
     // ---------------------------------------------------------------- per frame
