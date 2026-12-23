@@ -18,6 +18,7 @@ const crypto = require('crypto');
 const { Stats } = require('./lib/stats');
 const { Recorder } = require('./lib/recorder');
 const { DiagLog } = require('./lib/diaglog');
+const { MarkerMap, changed: markersChanged } = require('./lib/marker_map');
 
 const HTTP_PORT = +process.env.HTTP_PORT || 8080;
 const HTTPS_PORT = +process.env.HTTPS_PORT || 8443;
@@ -235,6 +236,7 @@ function onFrame(c, buf) {
     else if (j.ready && j.timing) {
       stats.add('upload', up); stats.addAll('', j.timing); stats.add('hub_total', tDone - tArr); stats.add('batch', j.batch || 1);
     }
+    if (j.drift && !c.sim) { diag.write('false-motion', { cam: c.id, ...j.drift }); stats.add('false_motion_cm', 100 * Math.hypot(...j.drift.v)); }
     if (j.poseFix && !c.sim) diag.write('pose-fix', { cam: c.id, ...j.poseFix });
     send(c, { type: 'det-result', seq, ...j, hub: { up, total: tDone - tArr }, ts: tDone });
   });
@@ -260,6 +262,31 @@ const layoutFor = (c) => c.sim ? simLayout : layout;
 function sendLayouts() {
   for (const c of clients.values()) send(c, { type: 'layout', layout: layoutFor(c) });
   broadcastViewers({ type: 'sim-layout', layout: simEnabled ? simLayout : null });
+}
+// Markers place themselves: phones report where they see them, this map works out where they are (lib/marker_map.js).
+const markerMap = new MarkerMap();
+setInterval(() => {
+  if (!markerMap.dirty || Date.now() - markerMap.lastSolve < 1400) return;
+  let got; try { got = markerMap.solve(layout.markers); } catch (e) { console.warn('! marker map: ' + e.message); return; }
+  if (!got.length) return;
+  const ids = new Set(got.map(k => k.id)), was = layout.markers, fresh = got.filter(k => !was.some(o => +o.id === k.id));
+  const next = was.filter(k => !ids.has(+k.id)).concat(got).slice(0, 30);
+  if (!markersChanged(was, got)) return;
+  layout.markers = next; saveLayout(); sendLayouts();
+  for (const k of fresh) {
+    console.log(`  marker ${k.id} placed itself at (${k.x.toFixed(2)}, ${k.y.toFixed(2)}, ${k.z.toFixed(2)}) ±${(k.sig * 100).toFixed(0)} cm`);
+    diag.write('marker-placed', k);
+  }
+}, 500);
+/** Markers from the dashboard editor. One that placed itself stays automatic unless you change its numbers. */
+function cleanMarkers(list) {
+  const out = (Array.isArray(list) ? list : []).slice(0, 30).map(k => {
+    const n = { id: Math.max(0, Math.min(29, Math.round(+k.id) || 0)), x: +k.x || 0, y: +k.y || 0, z: +k.z || 0, yaw: +k.yaw || 0, mount: k.mount === 'floor' ? 'floor' : 'wall', size: Math.max(0.05, +k.size || 0.15) };
+    const o = layout.markers.find(m => +m.id === n.id && m.auto);
+    return o && ['x', 'y', 'z', 'yaw', 'size'].every(f => Math.abs(o[f] - n[f]) < 1e-3) && o.mount === n.mount ? o : n;
+  });
+  for (const o of layout.markers) if (o.auto && !out.some(k => k.id === +o.id)) markerMap.forget(+o.id);   // you removed it
+  return out;
 }
 function broadcastViewers(obj) { for (const c of clients.values()) if (c.role === 'viewer' && !c.sim) send(c, obj); }
 
@@ -398,7 +425,7 @@ function onConnection(ws, req) {
         if (old && old !== c) { try { old.ws.close('same id reconnected'); } catch (e) {} }
         if (m.sim && !simEnabled) { send(c, { type: 'sim-off' }); setTimeout(() => { try { ws.close(); } catch (e) {} }, 50); return; }
         c.id = id; c.role = m.role === 'camera' ? 'camera' : 'viewer'; c.name = String(m.name || id).slice(0, 32); c.sim = !!m.sim;
-        clients.set(id, c);
+        clients.set(id, c); c.session = Date.now().toString(36);
         send(c, { type: 'welcome', id, layout: layoutFor(c), cams: camList(), sim: simEnabled });
         if (c.role === 'viewer') { send(c, { type: 'sim-layout', layout: simEnabled ? simLayout : null }); send(c, surveyStatus()); }
         else send(c, { type: 'map-ready', ready: survey.built });
@@ -462,6 +489,15 @@ function onConnection(ws, req) {
           }
         }
         break;
+      case 'markers-seen':
+        if (c.role === 'camera' && c.ar && !c.sim && c.id) markerMap.add(c.id + ':' + (c.session || 0), m);
+        break;
+      case 'refind': {   // a phone just saw something it knows again: how far off had it been?
+        if (c.role !== 'camera' || c.sim || !isFinite(m.cm) || !isFinite(m.deg)) break;
+        stats.add('refind_cm', +m.cm); stats.add('refind_deg', +m.deg);
+        diag.write('refind', { cam: c.id, cm: +(+m.cm).toFixed(1), deg: +(+m.deg).toFixed(2), walked: +(+m.walked || 0).toFixed(1), src: String(m.src || '').slice(0, 12) });
+        break;
+      }
       case 'signal': { // WebRTC signalling relay
         const to = clients.get(m.to);
         if (to) send(to, { type: 'signal', from: c.id, data: m.data });
@@ -471,8 +507,7 @@ function onConnection(ws, req) {
         if (m.layout && Array.isArray(m.layout.points)) {
           const L = { points: m.layout.points.slice(0, 16).map(p => ({ name: String(p.name).slice(0, 4), x: +p.x || 0, y: +p.y || 0 })),
             walls: Array.isArray(m.layout.walls) ? m.layout.walls.slice(0, 64).map(w => w.slice(0, 4).map(Number)) : [],
-            markers: Array.isArray(m.layout.markers) ? m.layout.markers.slice(0, 30).map(k => ({ id: Math.max(0, Math.min(29, Math.round(+k.id) || 0)),
-              x: +k.x || 0, y: +k.y || 0, z: +k.z || 0, yaw: +k.yaw || 0, mount: k.mount === 'floor' ? 'floor' : 'wall', size: Math.max(0.05, +k.size || 0.15) })) : [],
+            markers: cleanMarkers(m.layout.markers), markerSize: num(+m.layout.markerSize, 0.05, 1, layout.markerSize),
             floors: cleanFloors(m.layout.floors) };
           if (c.sim) { if (simEnabled) simLayout = L; }   // simulator walls never touch the live map
           else { layout = L; saveLayout(); fusion.setFloors(L.floors.map(f => f.z)); }
@@ -522,7 +557,7 @@ function onConnection(ws, req) {
         break;
       case 'reset-layout':
         if (c.role !== 'viewer' || c.sim) break;
-        layout = EMPTY_LAYOUT();
+        layout = EMPTY_LAYOUT(); markerMap.clear();
         saveLayout(); sendLayouts();
         break;
     }

@@ -119,12 +119,12 @@
    * pts: [{x,y,u,v}] (ground metres, image pixels), at least 4.
    * Returns camera object or null.
    */
-  function cameraFromPoints(pts, W, Hh, fovDeg) {
+  function cameraFromPoints(pts, W, Hh, fovDeg, Kgiven) {
     if (!pts || pts.length < 4) return null;
     const Hm = homography(pts.map(p => [p.x, p.y]), pts.map(p => [p.u, p.v]));
     if (!Hm) return null;
-    const K = intrinsics(W, Hh, fovDeg);
-    const Kinv = [[1 / K.f, 0, -K.cx / K.f], [0, 1 / K.f, -K.cy / K.f], [0, 0, 1]];
+    const K = Kgiven || intrinsics(W, Hh, fovDeg), fyK = K.fy || K.f;
+    const Kinv = [[1 / K.f, 0, -K.cx / K.f], [0, 1 / fyK, -K.cy / fyK], [0, 0, 1]];
     const M = mat3Mul(Kinv, Hm);
     let m1 = [M[0][0], M[1][0], M[2][0]], m2 = [M[0][1], M[1][1], M[2][1]], m3 = [M[0][2], M[1][2], M[2][2]];
     let lam = 2 / (norm(m1) + norm(m2));

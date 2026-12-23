@@ -114,6 +114,7 @@
 <script src="/js/hud.js"></script>
 <script src="/js/detector.js"></script>
 <script src="/js/tracker.js"></script>
+<script src="/js/anchor.js"></script>
 <script src="/js/xr.js"></script>
 <script src="/js/autocal.js"></script>
 <script src="/js/eye-client.js"></script>
@@ -247,8 +248,11 @@ function relocDue(now) {
   if (!mapReady || relocBusy || !client || !client.connected) return false;
   if (mode === 'xr') {
     if (!xr || !xr.lastCap) return false;
-    const absolute = xr.align && ['marker', 'floor points', 'map'].includes(xr.alignSource);
-    return !absolute && now - lastReloc > (xr.align ? 8000 : 2500);
+    if (xr.turnRate > 40) return false;                       // blurred picture
+    if (!xr.align) return now - lastReloc > 1500;
+    // keep checking against the map for as long as we run: often while walking, seldom while standing
+    const q = xr.solver.quality();
+    return now - lastReloc > (!q || q.since > 0.8 ? 1200 : 6000);
   }
   if (tracker.source === 'markers' && now - tracker.lastFix < 3000) return false;   // markers already give the pose
   if (!tracker.cam) return now - lastReloc > 3000;
@@ -273,8 +277,10 @@ function onReloc(m) {
   const R = m.R, C = m.C;
   if (p.kind === 'xr') {
     if (!xr) return;
-    xr.alignFromWorld(R, C, p.Rcx, p.Cx, 'map');
-    toast(`Placed from the survey map ✓ (${m.inliers} matching features)`, 3500);
+    const first = !xr.solver.sol;
+    // uncertainty from the solver when it gives one, else from the number of matches
+    if (!xr.fixFromCapture(p.cap, R, C, 'map', m.sp || 0.35 / Math.sqrt(Math.max(9, m.inliers || 9)), m.st || 0.12 / Math.sqrt(Math.max(9, m.inliers || 9)))) return;
+    if (first) toast(`Placed from the survey map ✓ (${m.inliers} matching features)`, 3500);
   } else {
     const s = p.sw / m.w;   // result intrinsics are in pixels of the sent picture
     const Kv = { f: m.K[0] * s, fy: m.K[1] * s, cx: m.K[2] * s, cy: m.K[3] * s, W: p.sw, H: p.sh };
@@ -349,7 +355,7 @@ async function detectViaServerOrFallback(source, sw, sh, pose = null) {
       if (j.device) gpuDevice = j.device;
       if (j.ms) gpuMs = j.ms;
       if (!wasReady && gpuReady) toast('⚡ Server detector active (' + (gpuDevice || 'GPU') + ')', 3000);
-      return { dets: j.dets || [], w: j.w || target.width, h: j.h || target.height, ready: !!j.ready, bgStatic: !!j.bgStatic, pureRot: !!j.pureRot, poseFix: j.poseFix || null };
+      return { dets: j.dets || [], w: j.w || target.width, h: j.h || target.height, ready: !!j.ready, bgStatic: !!j.bgStatic, pureRot: !!j.pureRot, poseFix: j.poseFix || null, drift: j.drift || null };
     }
   }
   if (gpuOffline && detector) {
@@ -511,8 +517,8 @@ function sendPose() {
 function applyAutoCal(res) {
   if (mode === 'xr') {
     if (!xr) return;
-    xr.align = { theta: res.theta, b: [res.tx, res.ty, xr.floorOffset()], mirror: false, err: res.err };
-    xr.alignSource = res.via === 'sighting' ? 'sighting' : res.auto ? 'auto-AR' : 'auto-cal';
+    if (xr.solver.sol) return;                                // markers or the map already place this phone more exactly
+    xr._setAlign({ theta: res.theta, b: [res.tx, res.ty, xr.floorOffset()], mirror: false, err: res.err }, res.via === 'sighting' ? 'sighting' : res.auto ? 'auto-AR' : 'auto-cal');
     toast((res.via === 'sighting' ? 'Another camera saw you — aligned to the shared map ✓' : 'Auto-aligned to 3D map ✓') + ` (±${(res.err * 100).toFixed(0)} cm). You can walk around now.`, 5000);
     sendPose();
     return;
@@ -717,7 +723,7 @@ async function startXR() {
         }
       }
       if (relocDue(nowI)) requestReloc(img, img.width, img.height, { kind: 'xr', K: { f: cap.K.f * img.width / cap.W, fy: (cap.K.fy || cap.K.f) * img.height / cap.H,
-        cx: cap.K.cx * img.width / cap.W, cy: cap.K.cy * img.height / cap.H }, Rcx: cap.Rcx, Cx: cap.Cx });
+        cx: cap.K.cx * img.width / cap.W, cy: cap.K.cy * img.height / cap.H }, cap: { Rcx: cap.Rcx, CxRaw: cap.CxRaw, epoch: cap.epoch } });
       if (xrDetBusy) return;
       xrDetBusy = true;
       const tCapX = client.serverNow();
@@ -728,11 +734,11 @@ async function startXR() {
         R: camAtCap.R[0].concat(camAtCap.R[1], camAtCap.R[2]).map(v => +v.toFixed(5)),
         C: camAtCap.C.map(v => +v.toFixed(4)),
         turnRate: +capTurn.toFixed(1),
+        raw: { R: cap.Rcx[0].concat(cap.Rcx[1], cap.Rcx[2]).map(v => +v.toFixed(5)), C: cap.CxRaw.map(v => +v.toFixed(4)), epoch: cap.epoch },
       } : null;
       detectViaServerOrFallback(img, img.width, img.height, capPose).then(res => {
         if (!res || !res.ready) return;
-        if (xr && xr.setVisionMotion) xr.setVisionMotion({ bgStatic: !!res.bgStatic, pureRot: !!res.pureRot });
-        else if (xr && xr.setBgStatic) xr.setBgStatic(!!res.bgStatic);
+        if (res.drift && xr) xr.removeDrift(res.drift.v, res.drift.epoch);     // the pictures prove ARCore's movement was not real
         if (res.poseFix && xr && xr.align) {
           xr.applyCorrection(res.poseFix.dtheta, res.poseFix.dx, res.poseFix.dy, res.poseFix.dz || 0);
           sendPose();
@@ -766,6 +772,9 @@ async function startXR() {
       }).catch(() => {}).finally(() => xrDetBusy = false);
     } });
   xr.onEnd = () => location.reload();
+  xr.onMarkers = (rep) => client.send({ type: 'markers-seen', ...rep });
+  xr.onResidual = (r) => client.send({ type: 'refind', ...r });
+  xr.onLost = () => { lastReloc = 0; parallax.clear(); toast('AR lost its place — look at a marker or a scanned wall.', 5000); };
   xr.onReset = (kept) => { if (!kept) parallax.clear(); toast(kept ? 'AR map re-based — alignment kept.' : 'AR tracking restarted — re-aligning to the shared map…', 4000); sendPose(); };
   try {
     await xr.start();
@@ -802,7 +811,7 @@ function drawXR(cam, info) {
     : (!info.tracking && info.recovering) ? 'AR holding pose (move slowly / show floor or wall)'
     : !info.tracking ? 'AR: tracking lost (aim at textured wall or floor)'
     : !info.aligned ? 'AR · auto-aligning (look at same person, or tap Align)'
-    : 'AR 6-DoF' + (xr && xr.hasDepth ? '+Depth' : '') + ' · aligned by ' + xr.alignSource + (driftFixes ? ` · ${driftFixes} drift fixes` : '') + (info.vioFixes ? ` · ${info.vioFixes} VIO guards` : '') + (surveyOn ? ` · <b>survey ${surveyFrames} key images</b>` : '');
+    : 'AR 6-DoF' + (xr && xr.hasDepth ? '+Depth' : '') + ' · aligned by ' + xr.alignSource + (driftFixes ? ` · ${driftFixes} drift fixes` : '') + (info.quality ? ` · ±${Math.max(1, info.quality.cm).toFixed(0)} cm` : '') + (info.floorKnown ? '' : ' · <b>point at the floor once</b>') + (info.vioFixes ? ` · ${info.vioFixes} false moves removed` : '') + (surveyOn ? ` · <b>survey ${surveyFrames} key images</b>` : '');
   $('xrStatus').innerHTML = authDenied ? `<b style="color:#ff6b6b">${authDeniedMsg}</b>` : statusLine(cam, t);
 }
 function xrMsg() {

@@ -11,7 +11,8 @@
 (function (root) {
   'use strict';
   const G = (typeof window !== 'undefined' && window.Geom) || require('./geom.js');
-  const M = (typeof window !== 'undefined' && window.Markers) || null;
+  const M = (typeof window !== 'undefined' && window.Markers) || (typeof module === 'object' ? require('./markers.js') : null);
+  const A = (typeof window !== 'undefined' && window.EyeAnchor) || require('./anchor.js');
   const S = [[1, 0, 0], [0, 0, -1], [0, 1, 0]]; // EYE axes <- XR axes  (XR: y up, -z forward)
 
   class EyeXR {
@@ -27,30 +28,18 @@
       this.canGrabImage = opts.canGrabImage || (() => true);
       this.getLayout = opts.getLayout;
       this.align = null;                 // {theta, b:[x,y,z], mirror}
-      this.alignObs = [];                // marker-derived alignment observations
       this.marks = {};                   // floor point name -> XR position
       this.hitPos = null;
       this.lastImg = 0; this.lastCap = null; this.lastCam = null; this.lastCamT = 0;
       this.hasDepth = false; this.hasPlanes = false; this.hasAnchors = false;
-      this.turnRate = 0; this._lastFrameT = 0;
-      this._vioBias = [0, 0, 0]; this._rawPrev = null; this._holdUntil = 0;
-      this._imuLinEma = 0.5; this._imuGyroEma = 0; this._lastImuT = 0; this._gravPrev = null;
-      this._bgStatic = false; this._bgStaticT = 0; this._pureRot = false; this._pureRotT = 0; this.vioFixes = 0;
+      this.turnRate = 0; this._lastFrameT = 0; this._prevR = null;
+      this.guard = new A.MotionGuard(); this.solver = new A.AlignSolver(); this.floor = new A.FloorFinder();
+      this.onMarkers = opts.onMarkers;   // (report) where markers are in this phone's own frame, for the hub's marker map
+      this.epoch = 1; this.odo = 0; this._odoPrev = null; this._room = null;   // epoch: changes when ARCore re-bases its frame
+      this._ramp = null; this.residual = null; this.vioFixes = 0;
+      this._imuLinEma = 0.5; this._lastImuT = 0; this._gravPrev = null;
       this.img = typeof document !== 'undefined' ? document.createElement('canvas') : null;
       this.imgCtx = this.img ? this.img.getContext('2d', { willReadFrequently: true }) : null;
-    }
-
-    setBgStatic(flag, now = (typeof performance !== 'undefined' ? performance.now() : Date.now())) {
-      this._bgStatic = !!flag;
-      this._bgStaticT = flag ? now : 0;
-    }
-
-    setVisionMotion(opts = {}, now = (typeof performance !== 'undefined' ? performance.now() : Date.now())) {
-      if ('bgStatic' in opts) this.setBgStatic(opts.bgStatic, now);
-      if ('pureRot' in opts) {
-        this._pureRot = !!opts.pureRot;
-        this._pureRotT = opts.pureRot ? now : 0;
-      }
     }
 
     _bindImu() {
@@ -68,11 +57,6 @@
           this._gravPrev = [g.x, g.y, g.z];
         }
         if (isFinite(lin)) this._imuLinEma = 0.72 * this._imuLinEma + 0.28 * lin;
-        const r = ev.rotationRate;
-        if (r && isFinite(r.alpha)) {
-          const gr = Math.hypot(r.alpha || 0, r.beta || 0, r.gamma || 0);
-          this._imuGyroEma = 0.70 * this._imuGyroEma + 0.30 * gr;
-        }
       };
       window.addEventListener('devicemotion', this._onMotion);
     }
@@ -82,14 +66,6 @@
         window.removeEventListener('devicemotion', this._onMotion);
         this._onMotion = null;
       }
-    }
-
-    _imuStill(now) {
-      return this._lastImuT > 0 && (now - this._lastImuT) < 600 && this._imuLinEma < 0.28 && this._imuGyroEma < 7.0;
-    }
-
-    _imuWalk(now) {
-      return this._lastImuT > 0 && (now - this._lastImuT) < 600 && this._imuLinEma > 0.60;
     }
 
     async start() {
@@ -118,7 +94,7 @@
       this.binding = (typeof XRWebGLBinding !== 'undefined') ? new XRWebGLBinding(session, gl) : null;
       this.ref = await session.requestReferenceSpace('local-floor').then(r => { this.hasLocalFloor = true; return r; })
         .catch(() => { this.hasLocalFloor = false; return session.requestReferenceSpace('local'); });
-      this.lastCxY = 0; this.autoFloor = null;
+      this.lastCxY = 0;
       try { this.viewer = await session.requestReferenceSpace('viewer'); this.hitSrc = await session.requestHitTestSource({ space: this.viewer }); } catch (e) { this.hitSrc = null; }
       const en = session.enabledFeatures || [];
       this.cameraAccess = !!en.includes('camera-access');
@@ -137,12 +113,14 @@
     }
     end() { this._unbindImu(); if (this.session) this.session.end(); }
 
-    /** Estimated Z offset mapping XR Y to floor = 0. Trust local-floor first; fall back to floor hit-test or hand height. */
+    /** Height of the AR frame above the floor. Measured from real surfaces; until one is found it is Chrome's fixed
+     *  1.2 m guess ('local-floor' on ARCore is not a measurement), or hand height. */
     floorOffset() {
+      if (this.floor.level != null) return -this.floor.level;
       if (this.hasLocalFloor) return 0;
-      if (this.autoFloor != null) return -this.autoFloor;
       return -(this.lastCxY - 1.25);
     }
+    get floorKnown() { return this.floor.level != null; }
 
     /** Build a level, metric camera in local XR space (floor = 0) for auto-calibration before alignment. */
     localCam(cap) {
@@ -162,12 +140,32 @@
     /** The hub / OnlineAnchor found a drift: world' = R(dtheta) * world + (dx, dy, dz). Blend it into alignment. */
     applyCorrection(dtheta, dx, dy, dz = 0) {
       const a = this.align; if (!a) return false;
+      if (this.solver.sol) return false;                // markers / survey map fix this phone directly and more exactly
       const c = Math.cos(dtheta), s = Math.sin(dtheta);
-      a.b = [c * a.b[0] - s * a.b[1] + dx, s * a.b[0] + c * a.b[1] + dy, a.b[2] + (dz || 0)];
-      a.theta += dtheta;
-      this.alignObs = [];           // older marker sightings were in the uncorrected frame
+      this._setAlign({ ...a, theta: a.theta + dtheta, b: [c * a.b[0] - s * a.b[1] + dx, s * a.b[0] + c * a.b[1] + dy, a.b[2] + (dz || 0)] }, this.alignSource);
       this.corrections = (this.corrections || 0) + 1;
       return true;
+    }
+
+    /** Change the alignment. Small changes glide in over 0.4 s so the x-ray figure never jumps. */
+    _setAlign(next, source, now = (typeof performance !== 'undefined' ? performance.now() : Date.now())) {
+      const cur = this.align && this._alignAt(now);
+      const q = this.lastCap ? G.mat3Vec(S, this.lastCap.Cx) : [0, 0, 0];
+      this.align = next; this.alignSource = source;
+      this._ramp = null;
+      if (!cur || cur.mirror !== next.mirror) return;
+      const at = (a) => { const c = Math.cos(a.theta), s = Math.sin(a.theta); return [c * q[0] - s * q[1] + a.b[0], s * q[0] + c * q[1] + a.b[1], q[2] + a.b[2]]; };
+      const p0 = at(cur), p1 = at(next), move = Math.hypot(p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]);
+      if (move < 0.6 && Math.abs(A.wrap(next.theta - cur.theta)) < 0.25) this._ramp = { t0: now, q, p0, th0: cur.theta };
+    }
+    /** The alignment in force at time `now`: blended at the phone's position, so a turn does not swing it about. */
+    _alignAt(now) {
+      const a = this.align, r = this._ramp; if (!r) return a;
+      const u = (now - r.t0) / 400; if (u >= 1) { this._ramp = null; return a; }
+      const k = u <= 0 ? 0 : u * u * (3 - 2 * u), q = r.q;
+      const cN = Math.cos(a.theta), sN = Math.sin(a.theta), p1 = [cN * q[0] - sN * q[1] + a.b[0], sN * q[0] + cN * q[1] + a.b[1], q[2] + a.b[2]];
+      const th = r.th0 + k * A.wrap(a.theta - r.th0), P = r.p0.map((v, i) => v + k * (p1[i] - v)), c = Math.cos(th), s = Math.sin(th);
+      return { ...a, theta: th, b: [P[0] - (c * q[0] - s * q[1]), P[1] - (s * q[0] + c * q[1]), P[2] - q[2]] };
     }
 
     _onReset(ev) {
@@ -178,12 +176,14 @@
         const m = t.matrix, yaw = Math.atan2(m[8], m[0]);
         const o = G.mat3Vec(S, [m[12], m[13], m[14]]);
         const a = this.align, c = Math.cos(a.theta), s = Math.sin(a.theta);
+        this._ramp = null;
         a.b = [a.b[0] + c * o[0] - s * o[1], a.b[1] + s * o[0] + c * o[1], a.b[2] + o[2]];
         a.theta += yaw;
       } else if (this.align && this.alignSource !== 'auto-origin') {
         this.align = null; this.alignSource = null;     // unknown jump: re-align (marker / mutual sighting) rather than be wrong
       }
-      this.alignObs = []; this.lastCam = null; this._stab = null; this._vioBias = [0, 0, 0]; this._rawPrev = null;
+      this.epoch++; this._odoPrev = null; this._room = null;
+      this.lastCam = null; this.guard.reset(); this.solver.reset(); this.floor = new A.FloorFinder(); this._roomAnchor = null; this._prevR = null;
       this.onReset && this.onReset(!!this.align);
     }
 
@@ -208,20 +208,19 @@
         peerPose.C[1] - (s * q[0] + c * q[1]),
         peerPose.C[2] - q[2]
       ];
-      this.align = { theta, b, mirror: false, err: 0.15 };
-      this.alignSource = 'peer-sync';
+      this.solver.reset(); this._setAlign({ theta, b, mirror: false, err: 0.15 }, 'peer-sync');
       return true;
     }
 
     // ---------------------------------------------------------------- alignment XR -> world
     toWorld(p) { // XR point -> world
-      const a = this.align, q = G.mat3Vec(S, p);
+      const a = this._now || this.align, q = G.mat3Vec(S, p);
       const x = a.mirror ? q[0] : q[0], y = a.mirror ? -q[1] : q[1];
       const c = Math.cos(a.theta), s = Math.sin(a.theta);
       return [c * x - s * y + a.b[0], s * x + c * y + a.b[1], q[2] + a.b[2]];
     }
     worldRot() { // world <- XR rotation (3x3)
-      const a = this.align, c = Math.cos(a.theta), s = Math.sin(a.theta);
+      const a = this._now || this.align, c = Math.cos(a.theta), s = Math.sin(a.theta);
       const Rz = [[c, -s, 0], [s, c, 0], [0, 0, 1]];
       const F = a.mirror ? [[1, 0, 0], [0, -1, 0], [0, 0, 1]] : [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
       return G.mat3Mul(Rz, G.mat3Mul(F, S));
@@ -252,31 +251,33 @@
         const floor = -pairs.reduce((s, p) => s + p.a[2], 0) / pairs.length;
         if (!best || err < best.err) best = { theta, b: [b[0], b[1], floor], mirror, err: err / pairs.length };
       }
-      if (best) { this.align = best; this.alignSource = 'floor points'; }
+      if (best) { this.solver.reset(); this._setAlign(best, 'floor points'); }
     }
-    /** Alignment from a world pose found some other way (survey map): R cam<-world, C world, XR pose at the same instant. */
-    alignFromWorld(R, C, Rcx, Cx, source) {
-      if (this.alignSource !== source) this.alignObs = [];
-      this._alignFromMarker({ R, C }, Rcx, Cx);
-      this.alignSource = source;
-    }
-    /** Alignment from a marker fix: camWorld (EYE camera) seen at the same instant as XR camera (Rcx, Cx). */
-    _alignFromMarker(camWorld, Rcx, Cx) {
-      // world <- XR = Rcw^T * Rcx ; constrain to a rotation about Z after the fixed axis swap S
-      const A = G.mat3Mul(G.mat3T(G.orthonormal(camWorld.R)), Rcx);
-      const Mz = G.mat3Mul(A, G.mat3T(S));
+    /**
+     * An absolute sighting: the camera was at world pose (R cam<-world, C) at the instant the AR frame said (Rcx, Cx).
+     * sp / st: its uncertainty (metres, radians). Returns true when the alignment was updated.
+     */
+    alignFromWorld(R, C, Rcx, Cx, source, sp = 0.05, st = 0.02) {
+      // world <- XR = R^T * Rcx ; gravity is shared, so only the turn about the vertical axis is free
+      const Mz = G.mat3Mul(G.mat3Mul(G.mat3T(G.orthonormal(R)), Rcx), G.mat3T(S));
       const theta = Math.atan2(Mz[1][0] - Mz[0][1], Mz[0][0] + Mz[1][1]);
-      const c = Math.cos(theta), s = Math.sin(theta);
-      const q = G.mat3Vec(S, Cx);
-      const b = [camWorld.C[0] - (c * q[0] - s * q[1]), camWorld.C[1] - (s * q[0] + c * q[1]), camWorld.C[2] - q[2]];
-      this.alignObs.push({ theta, b });
-      if (this.alignObs.length > 30) this.alignObs.shift();
-      // robust average
-      const n = this.alignObs.length;
-      const st = this.alignObs.reduce((a, o) => [a[0] + Math.cos(o.theta), a[1] + Math.sin(o.theta)], [0, 0]);
-      const mb = [0, 1, 2].map(i => this.alignObs.reduce((a, o) => a + o.b[i], 0) / n);
-      this.align = { theta: Math.atan2(st[1], st[0]), b: mb, mirror: false, err: 0 };
-      this.alignSource = 'marker';
+      const obs = { q: G.mat3Vec(S, Cx), P: C, theta, sp: Math.hypot(sp, 0.012), st: Math.hypot(st, 0.006), src: source };
+      // How wrong were we just before this sighting corrected us? The only honest accuracy figure there is.
+      if (this.align && this.solver.sol) {
+        const e = this.solver.errorAt(obs), gap = this.solver.walked - this.solver.sol.w;
+        this.residual = { cm: e.pos * 100, deg: Math.abs(e.yaw) * 180 / Math.PI, walked: gap, src: source };
+        if (gap > 1.5 && this.onResidual) this.onResidual(this.residual);
+      }
+      const sol = this.solver.add(obs);
+      if (!sol) return false;
+      this._setAlign({ theta: sol.theta, b: sol.b.slice(), mirror: false, err: sol.sPos }, source);
+      return true;
+    }
+
+    /** Same, for a picture taken a moment ago (the answer came back over the network). Void if the AR frame changed since. */
+    fixFromCapture(cap, R, C, source, sp, st) {
+      if (!cap || cap.epoch !== this.epoch) return false;
+      return this.alignFromWorld(R, C, cap.Rcx, cap.CxRaw.map((v, i) => v - this.guard.bias[i]), source, sp, st);
     }
 
     // ---------------------------------------------------------------- per frame
@@ -292,17 +293,26 @@
         this.onFrame(held, { tracking: false, recovering: !!held, aligned: !!this.align, cameraAccess: this.cameraAccess });
         return;
       }
-      if (this.hitSrc) { const h = frame.getHitTestResults(this.hitSrc); this.hitPos = h.length ? (() => { const p = h[0].getPose(this.ref).transform.position; return [p.x, p.y, p.z]; })() : null; }
-      // Use ARCore horizontal detectedPlanes to lock room floor height even over low-texture floors
-      if (!this.hasLocalFloor && this.hasPlanes && frame.detectedPlanes) {
+      const phoneY = pose.transform.position.y, room = (p) => this._room ? this._room(p) : p;
+      this.hitPos = null;
+      if (this.hitSrc) {
+        const h = frame.getHitTestResults(this.hitSrc)[0], hp = h && h.getPose(this.ref);
+        if (hp) {
+          const hm = hp.transform.matrix, p = hp.transform.position;
+          this.hitPos = this._local(room([p.x, p.y, p.z]));
+          if (hm[5] > 0.97 && !pose.emulatedPosition && !this.guard.hold) this.floor.add(this.hitPos[1], this.lastCxY || phoneY);      // the surface faces up: floor or furniture
+        }
+      }
+      if (this.hasPlanes && frame.detectedPlanes && t - (this._planeT || 0) > 250) {
+        this._planeT = t;
         for (const pl of frame.detectedPlanes) {
           if (pl.orientation !== 'horizontal') continue;
-          const pp = frame.getPose(pl.planeSpace, this.ref);
-          if (!pp) continue;
-          const dFloor = (this.lastCxY || 1.2) - pp.transform.position.y;
-          if (dFloor >= 0.65 && dFloor <= 2.2) {
-            this.autoFloor = this.autoFloor == null ? pp.transform.position.y : this.autoFloor + 0.08 * (pp.transform.position.y - this.autoFloor);
-          }
+          const pp = frame.getPose(pl.planeSpace, this.ref); if (!pp) continue;
+          const g = pl.polygon || []; let area = 0;
+          for (let i = 0; i < g.length; i++) { const u = g[i], v = g[(i + 1) % g.length]; area += u.x * v.z - v.x * u.z; }
+          area = Math.abs(area) / 2;
+          const o = pp.transform.position;
+          if (area > 0.25 && !this.guard.hold) this.floor.add(this._local(room([o.x, o.y, o.z]))[1], this.lastCxY || phoneY, Math.min(8, 4 * area));
         }
       }
       // Plant one persistent spatial anchor near the user's starting viewpoint so ARCore keeps local geometry anchored
@@ -324,27 +334,35 @@
       let Rcx = G.mat3Mul(D0, G.mat3T(Rxv));
       const p = view.transform.position;
       let Cx = [p.x, p.y, p.z];
-      // If ARCore shifted its origin silently relative to our persistent physical anchor, subtract that shift cleanly
+      // ARCore refines its map as it goes, which moves and turns physical places inside its own frame. Measuring from an
+      // anchor fixed to the room keeps our frame tied to the room (turn about the vertical axis + shift).
       if (this._roomAnchor && this._anchorOrigin) {
         try {
           const ap = frame.getPose(this._roomAnchor.anchorSpace, this.ref);
           if (ap && !ap.emulatedPosition) {
-            const q = ap.transform.position;
-            const dx = q.x - this._anchorOrigin[0], dy = q.y - this._anchorOrigin[1], dz = q.z - this._anchorOrigin[2];
-            if (Math.hypot(dx, dy, dz) < 5.0) { Cx[0] -= dx; Cx[1] -= dy; Cx[2] -= dz; }
+            const am = ap.transform.matrix, o = ap.transform.position, a0 = this._anchorOrigin;
+            const yaw = Math.atan2(am[8], am[0]);
+            if (Math.hypot(o.x - a0[0], o.y - a0[1], o.z - a0[2]) < 5) {
+              const c = Math.cos(yaw), s = Math.sin(yaw), Ry = [[c, 0, s], [0, 1, 0], [-s, 0, c]];   // XR <- anchor
+              const Rt = G.mat3T(Ry), off = [o.x, o.y, o.z];
+              this._room = (p) => G.mat3Vec(Rt, p.map((v, i) => v - off[i])).map((v, i) => v + a0[i]);
+              Cx = this._room(Cx);
+              Rcx = G.mat3Mul(Rcx, Ry);
+            }
           }
         } catch (e) {}
       }
-      const st = this._stabilize(Rcx, Cx, t, !!pose.emulatedPosition);
-      Rcx = st.R; Cx = st.C;
+      const CxRaw = Cx.slice();
+      Cx = this.guard.step(CxRaw, t, !!pose.emulatedPosition, { active: this._lastImuT > 0 && t - this._lastImuT < 900, lin: this._imuLinEma });
+      this.vioFixes = this.guard.fixes;
+      if (this.guard.lost) { this.guard.lost = false; this.solver.reset(); this.epoch++; this._odoPrev = null; this.onLost && this.onLost(); }   // resettled somewhere else: needs a fresh fix
+      this._turn(Rcx, t);
       this.lastCxY = Cx[1];
-      if (this.hitPos && !this.hasLocalFloor) {
-        const dFloor = this.lastCxY - this.hitPos[1];
-        if (dFloor >= 0.65 && dFloor <= 2.2) {
-          this.autoFloor = this.autoFloor == null ? this.hitPos[1] : this.autoFloor + 0.05 * (this.hitPos[1] - this.autoFloor);
-        }
-      }
-      if (this.alignSource === 'auto-origin' && this.align) this.align.b[2] = this.floorOffset();
+      this.solver.move(G.mat3Vec(S, Cx));
+      { const o = this._odoPrev, d = o ? Math.hypot(Cx[0] - o[0], Cx[1] - o[1], Cx[2] - o[2]) : 1; if (d >= 0.02) { if (o && d < 1) this.odo += d; this._odoPrev = Cx.slice(); } }
+      if (this.alignSource === 'auto-origin' && this.align && Math.abs(this.align.b[2] - this.floorOffset()) > 0.02)
+        this._setAlign({ ...this.align, b: [this.align.b[0], this.align.b[1], this.floorOffset()] }, 'auto-origin', t);
+      this._now = this.align ? this._alignAt(t) : null;
       const P = view.projectionMatrix;
       const K = { f: P[0] * W / 2, fy: P[5] * H / 2, cx: (1 - P[8]) * W / 2, cy: (1 + P[9]) * H / 2, W, H };
       this.lastCap = { K, Rcx, Cx, W, H };
@@ -357,7 +375,7 @@
         cam.reprojErr = this.align.err || 0;
         this.lastCam = cam; this.lastCamT = t;
       }
-      const vioHealthy = !pose.emulatedPosition && t > this._holdUntil;
+      const vioHealthy = !pose.emulatedPosition && !this.guard.hold;
       // camera image -> compact canvas for detectors (paused when VIO lost tracking or recovering from a spike)
       if (vioHealthy && this.cameraAccess && this.binding && view.camera && t - this.lastImg > 130 && this.canGrabImage()) {
         this.lastImg = t;
@@ -365,16 +383,18 @@
           const tex = this.binding.getCameraImage(view.camera);
           this._blit(tex, view.camera.width, view.camera.height);
           const depth = this._sampleDepth(frame, view);
-          const captured = { cam, K, Rcx, Cx, W, H, depth, turnRate: this.turnRate };
+          const captured = { cam, K, Rcx, Cx, CxRaw, epoch: this.epoch, W, H, depth, turnRate: this.turnRate };
           this.onImage && this.onImage(this.img, captured);
           // marker-based alignment (automatic)
           const L = this.getLayout();
-          if (L && L.markers && L.markers.length && !this.markerBusy) this._markerAlign(captured, L);
+          if (L && t - (this._markT || 0) > 240 && this.turnRate < 60) { this._markT = t; this._markerAlign(captured, L); }
         } catch (e) { console.warn('camera image', e); }
       }
       gl.bindFramebuffer(gl.FRAMEBUFFER, layer.framebuffer);
-      this.onFrame(cam, { tracking: !pose.emulatedPosition, emulated: pose.emulatedPosition, recovering: t <= this._holdUntil, vioFixes: this.vioFixes, hit: this.hitPos, K, aligned: !!this.align, cameraAccess: this.cameraAccess });
+      this.onFrame(cam, { tracking: !pose.emulatedPosition, emulated: pose.emulatedPosition, recovering: !!this.guard.hold, floorKnown: this.floorKnown, quality: this.solver.quality(), vioFixes: this.vioFixes, hit: this.hitPos, K, aligned: !!this.align, cameraAccess: this.cameraAccess });
     }
+
+    _local(p) { return p.map((v, i) => v - this.guard.bias[i]); }   // same drift correction as the phone's own position
 
     _sampleDepth(frame, view) {
       if (!this.hasDepth || !frame.getDepthInformation) return null;
@@ -410,93 +430,48 @@
       return vals[Math.floor(vals.length * 0.35)]; // 35th percentile rejects far wall behind shoulders/torso
     }
 
-    _stabilize(R, rawC, t, emulated = false) {
-      const dt = Math.max(0.008, Math.min(0.25, (t - (this._lastFrameT || t)) / 1000 || 0.033));
-      this._lastFrameT = t;
-      if (!this._stab) {
-        this._stab = { R: R.map(r => r.slice()), C: rawC.slice() };
-        this._rawPrev = rawC.slice();
-        this._vioBias = [0, 0, 0];
-        this.turnRate = 0;
-        return { R: this._stab.R, C: this._stab.C.slice() };
-      }
-      const s = this._stab;
-      const dDot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-      const rCos = Math.max(-1, Math.min(1, Math.min(dDot(R[0], s.R[0]), dDot(R[2], s.R[2]))));
-      const degStep = Math.acos(rCos) * 180 / Math.PI;
-      const instTurn = degStep / dt;
-      this.turnRate = 0.7 * this.turnRate + 0.3 * instTurn;
-
-      const dRaw = [rawC[0] - this._rawPrev[0], rawC[1] - this._rawPrev[1], rawC[2] - this._rawPrev[2]];
-      this._rawPrev = rawC.slice();
-      const C = [rawC[0] - this._vioBias[0], rawC[1] - this._vioBias[1], rawC[2] - this._vioBias[2]];
-      const dc = Math.hypot(C[0] - s.C[0], C[1] - s.C[1], C[2] - s.C[2]);
-      const speed = dc / dt;
-      const imuActive = this._lastImuT > 0 && (t - this._lastImuT) < 900;
-      const imuWalk = this._imuWalk(t);
-      const maxSpeed = imuWalk ? 2.8 : 1.75;
-      const bgStill = this._bgStatic && (t - this._bgStaticT) < 650 && !imuWalk;
-      const visionRot = this._pureRot && (t - this._pureRotT) < 900 && !imuWalk;
-      const zuptStill = this._imuStill(t) || bgStill;
-      const notWalking = (imuActive && !imuWalk) || bgStill || visionRot;
-      // RD-VIO + Pirchheim homography guard: during pure rotation without walking steps, absorb spurious translation at ANY speed
-      const rotDrift = (this.turnRate > 8 || instTurn > 10) && notWalking;
-
-      if (emulated) {
-        // 3-DoF fallback during blank-wall loss: freeze translation completely into bias
-        for (let i = 0; i < 3; i++) this._vioBias[i] += dRaw[i];
-      } else if (dc > 0.35 || speed > maxSpeed) {
-        // Featureless VIO runaway or teleport recovery jump: subtract jump into bias cleanly
-        for (let i = 0; i < 3; i++) this._vioBias[i] += dRaw[i];
-        this._holdUntil = t + 280;
-        this.vioFixes += 1;
-      } else if (visionRot && dc > 0.002) {
-        // Server background optical flow verified H = K * R_rel * K^-1 (~0 translation) -> freeze drift
-        this._vioBias[0] += dRaw[0] * 0.97;
-        this._vioBias[1] += dRaw[1] * 0.99;
-        this._vioBias[2] += dRaw[2] * 0.97;
-        if (speed > 0.08) this.vioFixes += 1;
-      } else if (rotDrift && dc > 0.002) {
-        // Absorb 96% horizontal + 98% vertical translation induced by IMU lever-arm during pure rotation (no slow-drift gap)
-        this._vioBias[0] += dRaw[0] * 0.96;
-        this._vioBias[1] += dRaw[1] * 0.98;
-        this._vioBias[2] += dRaw[2] * 0.96;
-        if (speed > 0.12) this.vioFixes += 1;
-      } else if (zuptStill && dc < 0.14) {
-        // Zero-Velocity Update (ZUPT): IMU/visual flow says phone is still -> cancel blank-wall creep
-        for (let i = 0; i < 3; i++) this._vioBias[i] += dRaw[i] * 0.95;
-      } else {
-        // Even without rotation flag, do not let height sink/climb while not walking; damp slow turn creep without IMU steps
-        if (!imuWalk && Math.abs(dRaw[1]) > 0.002) this._vioBias[1] += dRaw[1] * 0.95;
-        if ((this.turnRate > 10 || imuActive) && !imuWalk && speed < 0.28 && dc > 0.002) {
-          this._vioBias[0] += dRaw[0] * 0.85;
-          this._vioBias[2] += dRaw[2] * 0.85;
-        }
-      }
-
-      const adjC = [rawC[0] - this._vioBias[0], rawC[1] - this._vioBias[1], rawC[2] - this._vioBias[2]];
-      const adjDc = Math.hypot(adjC[0] - s.C[0], adjC[1] - s.C[1], adjC[2] - s.C[2]);
-      const ap = adjDc < 0.015 ? 0.02 : adjDc < 0.04 ? 0.10 : Math.min(0.85, adjDc / 0.07);
-      // Never lag behind real camera turns: only damp sub-0.5 deg micro-tremor
-      const ar = rCos > 0.99996 ? 0.14 : rCos > 0.9997 ? 0.65 : 0.95;
-      for (let i = 0; i < 3; i++) s.C[i] += ap * (adjC[i] - s.C[i]);
-      const Rmix = [0, 1, 2].map(i => [0, 1, 2].map(j => s.R[i][j] + ar * (R[i][j] - s.R[i][j])));
-      s.R = G.orthonormal(Rmix);
-      return { R: s.R, C: s.C.slice() };
+    /** Drift the server proved from the pictures: motion (AR axes, metres) that ARCore reported but did not happen. */
+    removeDrift(v, epoch) {
+      if (epoch !== this.epoch || !Array.isArray(v) || v.length !== 3 || !v.every(isFinite) || Math.hypot(...v) > 1.5) return false;
+      this.guard.remove(v); this._odoPrev = null;
+      return true;
     }
 
+    /** Turning speed, degrees per second (smoothed). */
+    _turn(R, t) {
+      const dt = Math.max(0.008, Math.min(0.25, (t - (this._lastFrameT || t)) / 1000 || 0.033)); this._lastFrameT = t;
+      if (this._prevR) {
+        const M3 = G.mat3Mul(R, G.mat3T(this._prevR)), cos = Math.max(-1, Math.min(1, (M3[0][0] + M3[1][1] + M3[2][2] - 1) / 2));
+        this.turnRate = 0.7 * this.turnRate + 0.3 * Math.acos(cos) * 180 / Math.PI / dt;
+      }
+      this._prevR = R.map(r => r.slice());
+    }
+
+    /** Printed markers in this frame: known ones fix this phone, unknown ones are placed on the map by it. */
     _markerAlign(cap, L) {
       const dets = M.detect(this.imgCtx.getImageData(0, 0, this.img.width, this.img.height));
+      this.markersSeen = dets.map(d => d.id); this.markersT = this._markT;
       if (!dets.length) return;
       // detections are in image px; express in overlay px (same frustum, different size)
       const sx = cap.W / this.img.width, sy = cap.H / this.img.height;
       const d2 = dets.map(d => ({ ...d, corners: d.corners.map(c => [c[0] * sx, c[1] * sy]) }));
-      const K = cap.K;
-      // gravity in camera coords is known exactly from ARCore: XR up (0,1,0) -> cam
-      const up = G.mat3Vec(cap.Rcx, [0, 1, 0]);
-      const fov = 2 * Math.atan((K.W / 2) / K.f) * 180 / Math.PI;
-      const sol = M.solve(d2, L.markers, cap.W, cap.H, fov, { up, upWeight: 800 });
-      if (sol && sol.rms < 3) this._alignFromMarker(sol.cam, cap.Rcx, cap.Cx);
+      const known = (L.markers || []);
+      const up = G.mat3Vec(cap.Rcx, [0, 1, 0]);          // gravity in camera axes, exact from ARCore
+      const sol = known.length && M.solve(d2, known, cap.W, cap.H, 60, { K: cap.K, up, upWeight: 800 * sx, pxSigma: 0.5 * sx });
+      if (sol && sol.rms < 1.6 * sx && sol.sp < 0.25) this.alignFromWorld(sol.cam.R, sol.cam.C, cap.Rcx, cap.Cx, 'marker', sol.sp, sol.st);
+      // Report where every marker is in this phone's own frame. The hub joins the reports of all phones into the marker map.
+      if (!this.onMarkers) return;
+      const Rl = G.mat3Mul(cap.Rcx, G.mat3T(S)), q = G.mat3Vec(S, cap.Cx), lc = G.camFromRC(cap.K, Rl, q), items = [];
+      for (const d of d2) {
+        const k = known.find(m => +m.id === d.id), size = (k && !k.auto && k.size) || L.markerSize || 0.15, p = M.place(d, lc, size);
+        if (p && p.rms < 1.6 * sx && p.dist < 4.5)
+          items.push({ id: p.id, d: [p.x - q[0], p.y - q[1], p.z - q[2]].map(v => +v.toFixed(4)), yaw: +p.yaw.toFixed(3), mount: p.mount, size, sp: +(p.sp * 0.5 * sx / 0.5).toFixed(4), st: +(p.st * 0.5 * sx / 0.5).toFixed(4) });
+      }
+      if (!items.length) return;
+      // a phone may define the world only while it is itself the origin, or stands firmly on a map that already exists
+      const Q = this.solver.quality(), sure = this.align && !this.align.mirror && this.floorKnown && (this.alignSource === 'auto-origin' || (Q && Q.cm < 8));
+      this.onMarkers({ epoch: this.epoch, odo: +this.odo.toFixed(3), q: q.map(v => +v.toFixed(4)), floor: this.floorKnown ? +this.floor.level.toFixed(4) : null,
+        align: sure ? { theta: this.align.theta, b: this.align.b.slice() } : null, items });
     }
 
     // ---------------------------------------------------------------- GPU blit of the camera texture
@@ -514,7 +489,7 @@
     }
     _blit(tex, cw, ch) {
       const gl = this.gl;
-      const sc = Math.min(1, 640 / Math.max(cw, ch));
+      const sc = Math.min(1, 960 / Math.max(cw, ch));      // markers and map matching need the detail; the person detector gets 640
       const w = Math.max(16, Math.round(cw * sc)), h = Math.max(16, Math.round(ch * sc));
       if (this.rw !== w || this.rh !== h) {
         gl.bindTexture(gl.TEXTURE_2D, this.rtex);

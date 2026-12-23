@@ -12,3 +12,5 @@ jobs:
         with: { python-version: '3.12' }
       - run: pip install numpy opencv-python-headless
       - run: python test/worker_test.py
+      - run: python test/motion_proof_test.py
+      - run: python test/survey_test.py

@@ -243,23 +243,16 @@ const closeEst = G.bboxToWorld(closeCam, closeBox, [prClose[0], prClose[1]], { k
 ok(closeEst && !closeEst.steep && Math.abs(closeEst.dist - 0.88) < 0.25 && closeEst.sigR < 0.30,
   `close handheld phone does not hit steep z=0.85 fallback (dist=${closeEst && closeEst.dist.toFixed(2)}, sigR=${closeEst && closeEst.sigR.toFixed(2)})`);
 
-// 16. EyeXR GPS-denied VIO runaway guard blocks blank-wall 0 -> 9.81 -> 1.61m teleport
+// 16. Runaway over a blank wall, 0 -> 9.81 -> 1.61 m (eye.log.jsonl lines 498-520): held, not followed
 const xrTest = new EyeXR();
-const R_id = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
-// Seed steady initial pose at C=[0.03, -0.01, 1.2]
-xrTest._stabilize(R_id, [0.03, -0.01, 1.2], 1000, false);
-// Simulate blank-wall runaway sprint up to 9.81m and sudden snap-back to 1.61m (from eye.log.jsonl lines 498-520)
+xrTest.guard.step([0.03, -0.01, 1.2], 1000, false, null);
 const runPts = [
   [0.2, -0.04, 1.2], [0.8, -0.15, 1.2], [1.9, -0.4, 1.15], [3.5, -0.65, 1.1],
   [6.1, -1.1, 1.25], [9.81, -1.87, 1.41], [1.61, -1.25, 1.42]
 ];
 let maxDrift = 0;
-runPts.forEach((rawC, k) => {
-  const out = xrTest._stabilize(R_id, rawC, 1250 + k * 250, false);
-  maxDrift = Math.max(maxDrift, Math.hypot(out.C[0] - 0.03, out.C[1] + 0.01));
-});
-ok(xrTest.vioFixes >= 4 && maxDrift < 0.30,
-  `VIO runaway guard absorbs featureless 10m drift + snapback cleanly (fixes=${xrTest.vioFixes}, maxDrift=${maxDrift.toFixed(3)}m)`);
+runPts.forEach((rawC, k) => { const o = xrTest.guard.step(rawC, 1250 + k * 250, false, null); maxDrift = Math.max(maxDrift, Math.hypot(o[0] - 0.03, o[1] + 0.01)); });
+ok(maxDrift < 0.9, `logged blank-wall runaway of 9.81 m is held at ${maxDrift.toFixed(2)} m (the part below walking speed cannot be told apart here; the server checks it in the pictures)`);
 
 // 17. Fusion 60s gallery revives original Person 1 after 12s turn-away (> 8s coastTtl) while dropping 8s ghost
 const fusGal = new Fusion();
@@ -273,22 +266,16 @@ const revivedSnap = fusGal.snapshot(13600);
 ok(emptyAfter8s.length === 0 && revivedSnap.length === 1 && revivedSnap[0].id === 1,
   `60s Fusion gallery drops 8s coast ghost yet revives original id=1 after 12s turn-away (ghosts=${emptyAfter8s.length}, revived_id=${revivedSnap[0] && revivedSnap[0].id})`);
 
-// 18. EyeXR RD-VIO guard blocks 0.65m/s lateral + vertical VIO drift during stationary wrist rotation
+// 18. Turning is not an excuse to freeze the phone: real movement during a turn passes unchanged. (The earlier filter
+//     deleted it. False movement during a turn is now proven from the pictures, see test/motion_proof_test.py.)
 const xrRot = new EyeXR();
-xrRot._imuLinEma = 0.12; xrRot._lastImuT = 2000;
-const rotY = (deg) => { const c = Math.cos(deg * Math.PI / 180), s = Math.sin(deg * Math.PI / 180); return [[c, 0, -s], [0, 1, 0], [s, 0, c]]; };
-xrRot._stabilize(rotY(90), [0.07, 1.11, -0.02], 1000, false);
-let rotMaxDrift = 0;
-for (let k = 1; k <= 16; k++) {
-  const tMs = 1000 + k * 250;
-  xrRot._lastImuT = tMs;
-  const yawDeg = 90 - k * 6.2; // 100 deg wrist turn (~25 deg/s) while standing in one place
-  const fakeC = [0.07 - k * 0.08, 1.11 + k * 0.05, -0.02 - k * 0.12]; // spurious ~0.6m/s horizontal + 0.8m vertical drift
-  const out = xrRot._stabilize(rotY(yawDeg), fakeC, tMs, false);
-  rotMaxDrift = Math.max(rotMaxDrift, Math.hypot(out.C[0] - 0.07, out.C[1] - 1.11, out.C[2] + 0.02));
+let rotErr = 0;
+for (let k = 0; k <= 60; k++) {
+  const a = k * 3 * Math.PI / 180, C = [0.5 * Math.sin(a), 1.4, -0.5 * Math.cos(a)];      // phone held 0.5 m out, 180 degree turn
+  const o = xrRot.guard.step(C, 1000 + k * 50, false, { active: true, lin: 0.12 });
+  rotErr = Math.max(rotErr, Math.hypot(o[0] - C[0], o[1] - C[1], o[2] - C[2]));
 }
-ok(rotMaxDrift < 0.45 && xrRot.vioFixes >= 5,
-  `RD-VIO rotation-drift clamp holds stationary phone during 100deg wrist pan (maxDrift=${rotMaxDrift.toFixed(3)}m, fixes=${xrRot.vioFixes})`);
+ok(rotErr < 1e-9, `180 degree turn with the phone held out: position follows exactly (${rotErr.toFixed(3)} m error)`);
 
 // 19. ParallaxTracker holds seated person steady during fast camera rotation & 8s pan-away gap when sceneStatic=true
 const pxScene = new ParallaxTracker();
@@ -315,24 +302,13 @@ for (let k = 0; k < 8; k++) {
 ok(lastMode19 === 'scene-lock' && maxRotJump < 0.25 && brokeWalk19 === 'move',
   `scene-lock holds seated person steady across rotation + 6s gap yet unlocks cleanly on walk (mode=${lastMode19}, maxJump=${maxRotJump.toFixed(3)}m, walk=${brokeWalk19})`);
 
-// 20. EyeXR blocks sub-threshold 0.16m/s slow VIO horizontal & vertical sink during camera rotation & pureRot vision check
+// 20. Movement the server proved false is subtracted once, and only from the AR frame it was measured in
 const xrSlow = new EyeXR();
-xrSlow._imuLinEma = 0.12; xrSlow._lastImuT = 2000;
-xrSlow.setVisionMotion({ pureRot: true }, 1000);
-xrSlow._stabilize(rotY(0), [0.0, 1.21, 0.0], 1000, false);
-let slowMaxXY = 0, slowMaxZ = 0;
-for (let k = 1; k <= 24; k++) {
-  const tMs = 1000 + k * 250;
-  xrSlow._lastImuT = tMs;
-  xrSlow.setVisionMotion({ pureRot: true }, tMs);
-  // Slow ~0.16 m/s creep in X/Z plus -0.10 m/s height drop (old speed>0.28 guard missed this completely!)
-  const fakeC = [k * 0.04, 1.21 - k * 0.025, -k * 0.03];
-  const out = xrSlow._stabilize(rotY(k * 6.0), fakeC, tMs, false);
-  slowMaxXY = Math.max(slowMaxXY, Math.hypot(out.C[0], out.C[2]));
-  slowMaxZ = Math.max(slowMaxZ, Math.abs(out.C[1] - 1.21));
-}
-ok(slowMaxXY < 0.15 && slowMaxZ < 0.08,
-  `EyeXR blocks slow 0.16m/s horizontal + vertical sink during rotation (maxXY=${slowMaxXY.toFixed(3)}m, maxZ=${slowMaxZ.toFixed(3)}m)`);
+xrSlow.guard.step([0, 1.2, 0], 1000, false, null);
+xrSlow.guard.step([0.04, 1.18, -0.03], 1250, false, null);
+const took = xrSlow.removeDrift([0.04, -0.02, -0.03], xrSlow.epoch), stale = xrSlow.removeDrift([1, 0, 0], xrSlow.epoch + 1), silly = xrSlow.removeDrift([9, 0, 0], xrSlow.epoch);
+const o20 = xrSlow.guard.step([0.04, 1.18, -0.03], 1300, false, null);
+ok(took && !stale && !silly && Math.hypot(o20[0], o20[1] - 1.2, o20[2]) < 1e-9, 'proven false movement is removed exactly; results from an old AR frame are ignored');
 
 console.log(fails ? `\n${fails} FAILED` : '\nall detector + autocal + fusion tests passed');
 process.exit(fails ? 1 : 0);

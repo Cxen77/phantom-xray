@@ -28,6 +28,10 @@ try:
 except Exception:
     OnlineAnchor = None
     parse_slam_pose = None
+try:
+    from motion_proof import MotionProof
+except Exception:
+    MotionProof = None
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 MODEL_DIR = os.path.join(ROOT, "data", "models")
@@ -504,6 +508,7 @@ class CamState:
         self.pure_rot = False
         self.prev_pose = None
         self.anchor = None
+        self.proof = MotionProof() if MotionProof else None
 
     def anchor_wants_depth(self, pose, now):
         if OnlineAnchor is None or not pose:
@@ -1282,6 +1287,7 @@ class Batcher:
             H, W = imgs[k].shape[:2]
             dets = build_dets(pose_out[k], seg_out.get(k), H, j.conf, j.objects, j.outline, self.cams[j.cam], now, imgs[k], depth_map=depth_out.get(k), pose=j.pose)
             pose_fix = self.cams[j.cam].anchor_step(imgs[k], dets, j.pose, depth_out.get(k), now) if j.pose else None
+            drift = self.cams[j.cam].proof.step(imgs[k], [d["bbox"] for d in dets if d.get("cls") == "person"], j.pose, j.t_in) if (j.pose and self.cams[j.cam].proof) else None
             post_ms = (time.perf_counter() - tp) * 1000.0
             res_obj = {
                 "ready": True, "device": DEVICE_NAME, "cuda": STATE["cuda"], "w": W, "h": H,
@@ -1294,6 +1300,8 @@ class Batcher:
             }
             if pose_fix is not None:
                 res_obj["poseFix"] = pose_fix
+            if drift is not None:
+                res_obj["drift"] = drift
             j.finish(res_obj)
         STATE["frames"] += len(live)
         a = 0.15

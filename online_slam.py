@@ -231,7 +231,10 @@ class OnlineAnchor:
         dyaw_deg = abs(math.degrees(dtheta))
         if abs(dz_full) > 0.85 or dxy > 5.0 or dyaw_deg > 35.0:
             return None, False
-        if dxy < 0.10 and dyaw_deg < 3.0 and abs(dz_full) < 0.12:
+        # Depth here is estimated from single pictures (several percent off), so the further away the old view was taken,
+        # the larger a difference must be before it counts as drift rather than as depth error.
+        away = min(float(np.linalg.norm(C - kf["C"])) for _, kf in cands[: self.max_kfs_cand])
+        if dxy < 0.10 + 0.12 * away and dyaw_deg < 3.0 and abs(dz_full) < 0.12 + 0.05 * away:
             self.pending = None
             return None, False
         yaw_true = math.atan2(float(R_true[2, 1]), float(R_true[2, 0]))

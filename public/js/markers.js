@@ -299,7 +299,7 @@
     };
     const cost = (r) => r.reduce((a, v) => a + v * v, 0);
     const apply = (R, C, d) => [G.mat3Mul(expRot([d[0], d[1], d[2]]), R), [C[0] + d[3], C[1] + d[4], C[2] + d[5]]];
-    let r = resid(R, C), E = cost(r), lam = 1e-3;
+    let r = resid(R, C), E = cost(r), lam = 1e-3, info = null;
     for (let it = 0; it < 20; it++) {
       const J = [];
       for (let k = 0; k < 6; k++) {
@@ -309,6 +309,7 @@
         J.push(r2.map((v, i) => (v - r[i]) / 1e-5));
       }
       const A = Array.from({ length: 6 }, (_, i) => Array.from({ length: 6 }, (_, j) => J[i].reduce((a, v, n) => a + v * J[j][n], 0)));
+      info = A;
       const g = Array.from({ length: 6 }, (_, i) => -J[i].reduce((a, v, n) => a + v * r[n], 0));
       let improved = false;
       for (let tries = 0; tries < 6; tries++) {
@@ -323,13 +324,43 @@
       if (!improved) break;
     }
     let rep = 0; for (let i = 0; i < P3.length; i++) rep += r[2 * i] ** 2 + r[2 * i + 1] ** 2;
-    return { R, C, cost: E, rms: Math.sqrt(rep / P3.length) };
+    return { R, C, cost: E, rms: Math.sqrt(rep / P3.length), info };
+  }
+
+  /** One-sigma position (m) and heading (rad) error of a refined pose for a corner error of px pixels. */
+  function uncertainty(r, px) {
+    if (!r.info) return { sp: 1, st: 1 };
+    const col = (k) => G.solve(r.info.map((row, i) => row.map((v, j) => v + (i === j ? 1e-9 : 0))), [0, 1, 2, 3, 4, 5].map(i => i === k ? 1 : 0));
+    const V = [0, 1, 2, 3, 4, 5].map(col);
+    if (V.some(v => !v)) return { sp: 1, st: 1 };
+    const u = [r.R[0][2], r.R[1][2], r.R[2][2]];                 // world up in camera axes: turning about it is heading
+    let vy = 0; for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) vy += u[i] * V[i][j] * u[j];
+    return { sp: px * Math.sqrt(Math.max(0, (V[3][3] + V[4][4] + V[5][5]) / 3)), st: px * Math.sqrt(Math.max(0, vy)) };
+  }
+
+  /**
+   * Where is a marker that is NOT in the layout yet? cam: this camera's world pose. Tries "on a wall" and "on the
+   * floor" and keeps the one that agrees with gravity. Returns {id, x, y, z, yaw (deg), mount, size, rms, sp, st} or null.
+   */
+  function place(d, cam, size) {
+    const K = cam.K, up = [cam.R[0][2], cam.R[1][2], cam.R[2][2]];
+    let best = null;
+    for (const mount of ['wall', 'floor']) {
+      const s = solve([d], [{ id: d.id, x: 0, y: 0, z: 0, yaw: 0, mount, size }], K.W, K.H, 60, { K, up, upWeight: 800 });
+      if (s && (!best || s.cost < best.s.cost)) best = { s, mount, second: best ? best.s.cost : Infinity };
+      else if (s && best) best.second = s.cost;
+    }
+    if (!best || best.s.rms > 3) return null;
+    const Mz = G.mat3Mul(G.mat3T(G.orthonormal(cam.R)), G.orthonormal(best.s.cam.R));       // world <- marker's own level frame
+    const yaw = Math.atan2(Mz[1][0] - Mz[0][1], Mz[0][0] + Mz[1][1]), c = Math.cos(yaw), s = Math.sin(yaw), q = best.s.cam.C;
+    return { id: d.id, x: cam.C[0] - (c * q[0] - s * q[1]), y: cam.C[1] - (s * q[0] + c * q[1]), z: cam.C[2] - q[2], yaw: yaw * 180 / Math.PI,
+      mount: best.mount, size, rms: best.s.rms, sp: best.s.sp, st: best.s.st, dist: Math.hypot(...q) };
   }
 
   /**
    * Camera pose from detected markers (all corners used jointly).
    * dets: from detect(); layoutMarkers: [{id,x,y,z,yaw,mount,size}]
-   * opts: { up, Rprior }  (see refinePose)
+   * opts: { up, Rprior }  (see refinePose); opts.K = the real lens values when known (AR mode), else fovDeg is used
    * Returns {cam, ids, rms} or null.
    */
   function solve(dets, layoutMarkers, W, H, fovDeg, opts = {}) {
@@ -337,14 +368,14 @@
     for (const d of dets) { const m = (layoutMarkers || []).find(m => +m.id === d.id); if (m) use.push({ d, m }); }
     if (!use.length) return null;
     use.sort((a, b) => b.d.area - a.d.area);
-    const K = G.intrinsics(W, H, fovDeg);
+    const K = opts.K || G.intrinsics(W, H, fovDeg);
     const P3 = [], uv = [];
     use.forEach(({ d, m }) => { markerCornersWorld(m).forEach((P, i) => { P3.push(P); uv.push(d.corners[i]); }); });
     // initial guesses from the largest marker's homography + its planar-ambiguity twin
     const { d, m } = use[0];
     const s = (m.size || 0.18) / 2;
     const plane = [[-s, s], [s, s], [s, -s], [-s, -s]];
-    const cm = G.cameraFromPoints(plane.map((p, i) => ({ x: p[0], y: p[1], u: d.corners[i][0], v: d.corners[i][1] })), W, H, fovDeg);
+    const cm = G.cameraFromPoints(plane.map((p, i) => ({ x: p[0], y: p[1], u: d.corners[i][0], v: d.corners[i][1] })), W, H, fovDeg, opts.K);
     if (!cm) return null;
     const F = markerFrame(m);
     const Mw = [[F.X[0], F.Y[0], F.Z[0]], [F.X[1], F.Y[1], F.Z[1]], [F.X[2], F.Y[2], F.Z[2]]];
@@ -366,7 +397,7 @@
     if (!best || best.rms > 6) return null;
     const cam = G.camFromRC(K, best.R, best.C);
     cam.fov = fovDeg; cam.reprojErr = best.rms; cam.markerIds = use.map(u => u.d.id);
-    return { cam, ids: cam.markerIds, rms: best.rms, area: use[0].d.area };
+    return { cam, ids: cam.markerIds, rms: best.rms, cost: best.cost, area: use[0].d.area, ...uncertainty(best, opts.pxSigma || 0.5) };
   }
 
   /**
@@ -388,7 +419,7 @@
     return { fov: best.fov, rms: best.rms, gain };
   }
 
-  const Markers = { DICT, cells, svg, detect, solve, estimateFov, refinePose, markerFrame, markerCornersWorld, rot, rotAngle, expRot };
+  const Markers = { DICT, cells, svg, detect, solve, place, estimateFov, refinePose, markerFrame, markerCornersWorld, rot, rotAngle, expRot };
   if (typeof module !== 'undefined' && module.exports) module.exports = Markers;
   else root.Markers = Markers;
 })(typeof window !== 'undefined' ? window : globalThis);
