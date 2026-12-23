@@ -39,6 +39,10 @@ os.makedirs(MODEL_DIR, exist_ok=True)
 
 PORT = int(os.environ.get("EYE_GPU_PORT", "8765"))
 SEG_WEIGHTS = os.environ.get("EYE_YOLO_SEG", os.path.join(MODEL_DIR, "yolo11s-seg.pt"))
+# Outline model: RF-DETR-Seg on an NVIDIA GPU (best outlines in scripts/bench_seg.py), YOLO otherwise or if it cannot be loaded.
+# EYE_SEG_MODEL = auto | yolo | a Hugging Face name or folder of another RF-DETR-Seg size.  Setting EYE_YOLO_SEG also means YOLO.
+SEG_CHOICE = os.environ.get("EYE_SEG_MODEL", "yolo" if "EYE_YOLO_SEG" in os.environ else "auto")
+RFDETR_ID = "Roboflow/rf-detr-seg-medium"
 POSE_WEIGHTS = os.environ.get("EYE_YOLO_POSE", os.path.join(MODEL_DIR, "yolo11n-pose.pt"))
 IMGSZ = int(os.environ.get("EYE_IMGSZ", "640"))
 SEG_EVERY_ENV = os.environ.get("EYE_SEG_EVERY", "auto").lower()
@@ -81,6 +85,8 @@ STATE = {
 SEG_MODEL = None
 POSE_MODEL = None
 DEPTH_MODEL = None
+STRONG_SEG = False   # RF-DETR is loaded: a mask it is this sure of is a person, even half hidden (scripts/bench_worker.py)
+STRONG_SCORE = 0.60
 SURVEY = None   # survey map for relocalisation (survey.py), created in main()
 
 
@@ -276,6 +282,8 @@ def dedupe_people(people):
         match = None
         for k in kept:
             m = box_metrics(k["bbox"], d["bbox"])
+            if k.get("seg_id") is not None and d.get("seg_id") is not None and k["seg_id"] != d["seg_id"] and m["iou"] < 0.7:
+                continue                                  # two separate confident masks: two people close together
             if m["iou"] > 0.22 or m["ioMin"] > 0.38:
                 match = k
                 break
@@ -321,8 +329,22 @@ def load_depth(device, half, cuda):
         return None
 
 
+def load_seg(seg_w, cuda):
+    """(model, name) for people outlines."""
+    from ultralytics import YOLO
+    if SEG_CHOICE != "yolo" and (cuda or SEG_CHOICE != "auto"):
+        src = RFDETR_ID if SEG_CHOICE == "auto" else SEG_CHOICE
+        try:
+            from rfdetr_seg import RfDetrLikeYolo
+            dev = f"cuda:{DEVICE}" if isinstance(DEVICE, int) else str(DEVICE)
+            return RfDetrLikeYolo(src, device=dev, half=HALF, cache_dir=os.path.join(MODEL_DIR, "rfdetr-hf")), os.path.basename(src.rstrip("/\\"))
+        except Exception as exc:
+            print(f"{src} could not be loaded ({exc}); using {os.path.basename(seg_w)} for outlines.", flush=True)
+    return YOLO(seg_w, task="segment"), os.path.basename(seg_w)
+
+
 def warmup_and_load():
-    global SEG_MODEL, POSE_MODEL, DEPTH_MODEL, DEVICE, DEVICE_NAME, HALF, PREC, SEG_EVERY, RETINA, REID
+    global STRONG_SEG, SEG_MODEL, POSE_MODEL, DEPTH_MODEL, DEVICE, DEVICE_NAME, HALF, PREC, SEG_EVERY, RETINA, REID
     REID = load_reid()
     STATE["reid"] = REID is not None
     try:
@@ -338,14 +360,20 @@ def warmup_and_load():
         STATE.update(device=DEVICE_NAME, cuda=cuda, half=HALF)
         pose_src = POSE_WEIGHTS
         if "EYE_YOLO_POSE" not in os.environ and cuda:
-            med_pose = os.path.join(MODEL_DIR, "yolo11m-pose.pt")
-            if os.path.exists(med_pose):
-                pose_src = med_pose
+            # best first (scripts/bench_pose.py); the first one is downloaded once if it is missing
+            for name in ("yolo26m-pose.pt", "yolo11m-pose.pt"):
+                try:
+                    YOLO(os.path.join(MODEL_DIR, name), task="pose")
+                    pose_src = os.path.join(MODEL_DIR, name)
+                    break
+                except Exception as exc:
+                    print(f"{name} is not available ({exc})", flush=True)
         pose_w, seg_w = weights_for(pose_src, cuda), weights_for(SEG_WEIGHTS, cuda)
-        STATE["models"] = [os.path.basename(pose_w), os.path.basename(seg_w)]
+        SEG_MODEL, seg_name = load_seg(seg_w, cuda)
+        STRONG_SEG = type(SEG_MODEL).__name__ == "RfDetrLikeYolo"
+        STATE["models"] = [os.path.basename(pose_w), seg_name]
         print(f"Loading {STATE['models']} on {DEVICE_NAME} (half={HALF}, imgsz={IMGSZ}, seg every {SEG_EVERY}, retina masks {RETINA})...", flush=True)
         POSE_MODEL = YOLO(pose_w, task="pose")
-        SEG_MODEL = YOLO(seg_w, task="segment")
         DEPTH_MODEL = load_depth(DEVICE, HALF, cuda)
         if DEPTH_MODEL is not None:
             STATE["models"].append(os.path.basename(DEPTH_MODEL_ID))
@@ -440,7 +468,7 @@ def valid_human_pose(kp, bbox, score):
     return True
 
 
-def pose_people(pose_res, H, conf):
+def pose_people(pose_res, H, conf, vouched=()):
     """People from the pose model: box + 17 keypoints + foot point. This is the primary person detector."""
     people = []
     if pose_res is None or pose_res.boxes is None or pose_res.keypoints is None or len(pose_res.boxes) == 0:
@@ -456,7 +484,7 @@ def pose_people(pose_res, H, conf):
             continue
         kp = [[round(float(kx), 1), round(float(ky), 1), round(float(kc), 2)] for kx, ky, kc in pkps[i]]
         bbox = [round(float(x1), 1), round(float(y1), 1), round(bw, 1), round(bh, 1)]
-        if not valid_human_pose(kp, bbox, score):
+        if not valid_human_pose(kp, bbox, score) and not any(box_metrics(v, bbox)["iou"] > 0.55 for v in vouched):
             continue
         foot, f_est, est_top, est_h = foot_from_kp(kp, bbox, H)
         people.append({"bbox": bbox, "cls": "person", "score": round(score, 3), "kp": kp, "outline": None,
@@ -1089,10 +1117,13 @@ def assign_ids(people, cam, conf, now, M=None, img=None, H_rot=None):
 
 
 def build_dets(pose_res, seg_res, H, conf, show_objects, want_outline, cam, now, img=None, depth_map=None, pose=None):
-    people = pose_people(pose_res, H, min(conf, LOW_CONF))
-    others = []
+    sp, others = seg_dets(seg_res, min(conf, LOW_CONF), show_objects, want_outline) if seg_res is not None else ([], [])
+    if STRONG_SEG:
+        for j, d in enumerate(sp):
+            if d["score"] >= STRONG_SCORE:
+                d["seg_id"] = j
+    people = pose_people(pose_res, H, min(conf, LOW_CONF), [d["bbox"] for d in sp if d.get("seg_id") is not None])
     if seg_res is not None:
-        sp, others = seg_dets(seg_res, min(conf, LOW_CONF), show_objects, want_outline)
         others = [o for o in others if o["score"] >= conf]
         cam.seg_people, cam.seg_t, cam.seg_kp = sp, now, {}
         pairs = match_boxes(people, sp)
@@ -1103,6 +1134,9 @@ def build_dets(pose_res, seg_res, H, conf, show_objects, want_outline, cam, now,
             cam.seg_kp[j] = people[i]["kp"]
             if sp[j]["outline"]:
                 people[i]["outline"] = sp[j]["outline"]
+            if sp[j].get("seg_id") is not None:
+                people[i]["seg_id"], people[i]["sure"] = j, True
+                people[i]["score"] = max(people[i]["score"], sp[j]["score"])
         if img is not None:
             # Drop low-confidence pose hallucinations that lack both clear face joints and segmentation mask agreement
             people = [
@@ -1113,14 +1147,14 @@ def build_dets(pose_res, seg_res, H, conf, show_objects, want_outline, cam, now,
             # On real camera frames, seg-only detections without skeleton pose must clear a strict human bar (blocks clothes on chairs)
             extra_idx = {
                 j for j, d in enumerate(sp)
-                if j not in matched and d["score"] >= max(conf, 0.86) and d["bbox"][3] >= d["bbox"][2] * 1.15
+                if j not in matched and (d.get("seg_id") is not None or (d["score"] >= max(conf, 0.86) and d["bbox"][3] >= d["bbox"][2] * 1.15))
             }
             # Re-index cached masks & pose joints together so intermediate warp_outline stays aligned
             kept_idx = [j for j in range(len(sp)) if j in matched or j in extra_idx]
             old_kp = cam.seg_kp
             cam.seg_people = [sp[j] for j in kept_idx]
             cam.seg_kp = {nj: old_kp[oj] for nj, oj in enumerate(kept_idx) if oj in old_kp}
-            people += [sp[j] for j in sorted(extra_idx)]
+            people += [dict(sp[j], sure=True) if sp[j].get("seg_id") is not None else sp[j] for j in sorted(extra_idx)]
         else:
             people += [d for j, d in enumerate(sp) if j not in matched and d["score"] >= max(conf, 0.68)]   # seen by segmentation only (strict threshold avoids cloth/furniture ghosts)
     elif want_outline and cam.seg_people and now - cam.seg_t < SEG_CACHE_S:
@@ -1147,7 +1181,7 @@ def build_dets(pose_res, seg_res, H, conf, show_objects, want_outline, cam, now,
             core_kp = sum(1 for idx in (5, 6, 11, 12) if kp and idx < len(kp) and kp[idx][2] > 0.35)
             bx, _, bw, _ = p["bbox"]
             at_edge = bx < W * 0.03 or (bx + bw) > W * 0.97
-            if at_edge and core_kp < 2 and p["score"] < max(conf, 0.56):
+            if at_edge and core_kp < 2 and not p.get("sure") and p["score"] < max(conf, 0.56):
                 continue
             cleaned.append(p)
         people = cleaned
@@ -1160,7 +1194,7 @@ def build_dets(pose_res, seg_res, H, conf, show_objects, want_outline, cam, now,
             if bg is not None:
                 p["depthBg"] = bg
             # Suppress flat wall / folded cloth seg-only ghosts that lack pose skeleton AND blend flat with background
-            if not p.get("kp") and fg is not None and bg is not None and (bg - fg) < 0.28 and p["score"] < 0.88:
+            if not p.get("kp") and fg is not None and bg is not None and (bg - fg) < 0.28 and p["score"] < (0.75 if p.get("sure") else 0.88):
                 continue
             kept.append(p)
         people = kept
@@ -1179,6 +1213,8 @@ def build_dets(pose_res, seg_res, H, conf, show_objects, want_outline, cam, now,
         p["app"] = appearance(img, p)
     people = assign_ids(people, cam, conf, now, M=M, img=img, H_rot=H_rot)
     add_embeddings(people, img, cam)
+    for p in people:
+        p.pop("seg_id", None)
     return people + others
 
 

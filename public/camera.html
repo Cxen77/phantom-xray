@@ -450,7 +450,7 @@ function processDetections(dets, cam, sx = 1, sy = sx, capTime, opts = {}) {
       if (w && o.cls === 'person' && o.tid != null && mode === 'xr') {
         w = parallax.refine(o.tid, G.onFloor(cam, fz), w, nowP, { turnRate, sceneStatic: !!d.sceneStatic, pureRot });
       }
-      const badCloth = o.cls === 'person' && !o.kp && ((gpuReady && !gpuOffline && o.score < 0.86) || (w && (w.h < 0.75 || w.h > 2.4)));
+      const badCloth = o.cls === 'person' && !o.kp && !d.sure && ((gpuReady && !gpuOffline && o.score < 0.86) || (w && (w.h < 0.75 || w.h > 2.4)));
       if (w && !badCloth && !(w.dist > 14 && (w.sigR || 0) > 1.8)) { o.world = w; o.sceneStatic = !!d.sceneStatic; }
     }
     return o;

@@ -736,7 +736,7 @@ async function pollGpu() {
     gpu.device = j.device || '';
     gpu.ms = +(j.ms_ema || 0).toFixed(1);
     gpu.status = gpu.ready ? 'ready' : (j.error ? 'error' : 'loading');
-    gpu.reid = !!j.reid;
+    gpu.reid = !!j.reid; gpu.models = Array.isArray(j.models) ? j.models.join(' + ') : '';
     if (j.survey && !survey.busy) {
       const was = survey.built;
       survey.frames = j.survey.frames; survey.points = j.survey.points; survey.built = !!j.survey.built && j.survey.points > 0;
@@ -744,7 +744,7 @@ async function pollGpu() {
     }
     if (gpu.ready && !gpu.printed) {
       gpu.printed = true;
-      console.log(`  ⚡ GPU YOLO worker READY on ${gpu.device} (YOLO11-seg + YOLO11-pose)`);
+      console.log(`  ⚡ GPU YOLO worker READY on ${gpu.device} (${gpu.models || 'models loaded'})`);
     }
     return true;
   } catch (e) { return false; }
