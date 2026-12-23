@@ -45,6 +45,7 @@
 }
 
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 body { font-family: var(--font-sans); color: var(--foreground); background: var(--background); -webkit-font-smoothing: antialiased; }
 button { cursor: pointer; font: inherit; color: inherit; }
 a { color: inherit; }
@@ -85,6 +86,7 @@ select option { background: var(--popover); color: var(--foreground); }
 .seg { display: inline-flex; gap: 2px; padding: 3px; background: var(--muted-bg); border-radius: 9px; }
 .seg button { border: 0; background: transparent; height: 26px; padding: 0 10px; border-radius: 7px; font: 500 12.5px var(--font-sans); color: var(--muted-foreground); }
 .seg button:hover { color: var(--foreground); }
+.seg button:focus-visible, .navi:focus-visible, a:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
 .seg button.on { background: var(--card); color: var(--foreground); box-shadow: var(--surface-shadow-raised); }
 
 /* badges */

@@ -20,9 +20,19 @@
   #reticle::after { content: ''; position: absolute; left: 50%; top: 50%; width: 4px; height: 4px; margin: -2px; background: var(--yel); border-radius: 50%; }
   .bar { position: fixed; left: 0; right: 0; top: 0; padding: calc(env(safe-area-inset-top) + 6px) 8px 6px; display: flex; gap: 6px;
          align-items: center; background: linear-gradient(#000c, #0000); z-index: 5; flex-wrap: wrap; }
-  .status { font: 500 12px var(--font-mono); color: #e6e9ee; flex: 1; min-width: 160px; line-height: 1.45; }
+  .status { font: 500 13px var(--font-sans); color: #e6e9ee; flex: 1 1 200px; min-width: 0; line-height: 1.4; cursor: pointer; }
   .status b { color: var(--yel); }
-  .pill { font: 500 12.5px var(--font-sans); height: 32px; padding: 0 12px; border-radius: 999px; border: 1px solid #ffffff26; background: #0b0e15b3;
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .chip { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border-radius: 999px; background: #0b0e15cc; border: 1px solid #ffffff1f; font: 600 13px var(--font-sans); white-space: nowrap; }
+  .chip i { width: 8px; height: 8px; border-radius: 50%; background: #8a93a3; } .chip.ok i { background: #65c98c; } .chip.warn i { background: #e8b45e; } .chip.bad i { background: #fd736f; }
+  .chip.yel { background: var(--yel); color: #111; border-color: transparent; }
+  .sdetail { margin-top: 6px; padding: 7px 10px; border-radius: 10px; background: #0b0e15cc; font: 500 11.5px/1.5 var(--font-mono); color: #c5ccd8; }
+  .hintbar { position: fixed; left: 50%; bottom: calc(env(safe-area-inset-bottom) + 28px); transform: translateX(-50%); width: max-content; max-width: min(92vw, 420px); padding: 12px 18px; border-radius: 14px; background: #0b0e15e6; border: 1px solid #ffffff24;
+    color: #fff; font: 600 16px/1.35 var(--font-sans); text-align: center; z-index: 5; pointer-events: none; }
+  .hintbar small { display: block; margin-top: 3px; font: 500 13px/1.4 var(--font-sans); color: #c5ccd8; }
+  .choice { display: grid; gap: 4px; } .choice small { font-size: 12.5px; line-height: 1.45; color: var(--muted-foreground); }
+  .primary.second { background: var(--secondary); color: var(--foreground); border: 1px solid var(--border); }
+  .pill { font: 600 13px var(--font-sans); height: 40px; padding: 0 14px; border-radius: 999px; border: 1px solid #ffffff26; background: #0b0e15b3;
          color: #fff; -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); }
   .pill:active { transform: translateY(1px); }
   .pill.on { background: var(--primary); color: var(--primary-foreground); border-color: transparent; }
@@ -43,21 +53,20 @@
   #settings input[type=range] { accent-color: var(--primary); height: auto; border: 0; }
   #settings label span { font: 500 12px var(--font-mono); color: var(--muted-foreground); min-width: 34px; text-align: right; }
   #settings input[type=range] { flex: 1; }
-  #toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: var(--popover); color: var(--foreground); border: 1px solid var(--border); box-shadow: var(--surface-shadow-raised); padding: 9px 14px; border-radius: 10px;
+  #toast { position: fixed; left: 50%; top: calc(env(safe-area-inset-top) + 88px); pointer-events: none; width: max-content; transform: translateX(-50%); background: var(--popover); color: var(--foreground); border: 1px solid var(--border); box-shadow: var(--surface-shadow-raised); padding: 9px 14px; border-radius: 10px;
            font: 500 13px var(--font-sans); z-index: 9; display: none; max-width: 90vw; text-align: center; }
-  #arBtn { display: none; background: var(--secondary); color: var(--foreground); border: 1px solid var(--border); }
 </style>
 </head>
 <body>
 <div id="start" class="startscreen">
   <div class="card">
     <div class="logo">EYE<span>·</span></div>
-    <p class="muted">This phone becomes one EYE camera. Every person any camera sees is shown in <b style="color:var(--yel)">yellow</b> — and people hidden from you (behind a wall) appear as yellow x-ray silhouettes.</p>
+    <p class="muted">See people through walls: whoever any phone sees appears here in <b style="color:var(--yel)">yellow</b>, even when a wall hides them from you.</p>
     <label>Camera name <input id="nameIn" maxlength="20" placeholder="CAM-1"></label>
-    <label>Lens <select id="lensIn"><option value="environment">Back camera</option><option value="user">Front camera</option></select></label>
-    <button id="go" class="primary">Start camera</button>
-    <button id="arBtn" class="primary">Start AR mode (ARCore 6-DoF tracking)</button>
-    <p class="muted small" id="startMsg">Tracking: print the EYE markers (dashboard → “Print markers”) and stick them anywhere, on both sides of each wall. In AR mode the phones work out where they are by themselves.</p>
+    <div class="choice" id="arChoice" hidden><button id="arBtn" class="primary">Start AR mode</button><small>For walking around. The phone always knows where it is.</small></div>
+    <div class="choice"><button id="go" class="primary">Start as fixed camera</button><small>For a phone on a stand, or one without AR.</small></div>
+    <label id="lensRow">Lens for the fixed camera <select id="lensIn"><option value="environment">Back camera</option><option value="user">Front camera</option></select></label>
+    <p class="muted small" id="startMsg"></p>
   </div>
 </div>
 
@@ -69,13 +78,14 @@
   <canvas id="xrCanvas"></canvas>
   <div id="reticle"></div>
   <div id="aimCross"></div>
+  <div class="hintbar" id="xrHint" hidden></div>
   <div id="aimBox"><div id="aimMsg"></div><button class="pill on" id="aimBtn">Cross is on the spot</button></div>
   <div class="bar"><div class="status" id="xrStatus">AR starting…</div>
     <button class="pill" id="xMark">Align</button><button class="pill" id="xExit">Exit AR</button></div>
   <div id="xrMark">
-    <div class="big" id="xMsg">Align this phone</div>
-    <div class="muted small" id="xSub">Point both phones at the same person for ~3 s to auto-align — or hold this phone beside the calibrated phone facing the same way and tap <b>Sync beside origin</b>, then walk anywhere (even behind walls).</div>
-    <div class="crow"><button class="pill on" id="xSync">Sync beside origin</button><button class="pill on" id="xDo">Mark</button><button class="pill" id="xSkip">Skip</button><button class="pill" id="xDone">Done</button></div>
+    <div class="big" id="xMsg">Put this phone on the map</div>
+    <div class="muted small" id="xSub"></div>
+    <div class="crow"><button class="pill on" id="xSync">Phones are side by side</button><button class="pill on" id="xDo">Mark</button><button class="pill" id="xSkip">Skip</button><button class="pill" id="xDone">Done</button></div>
   </div>
 </div>
 
@@ -156,7 +166,7 @@ const parallax = new ParallaxTracker();
 function toast(msg, ms = 2600) { const t = $('toast'); t.textContent = msg; t.style.display = 'block'; clearTimeout(toast.h); toast.h = setTimeout(() => t.style.display = 'none', ms); }
 const currentCam = () => mode === 'xr' ? xrCam : tracker.current();
 
-EyeXR.supported().then(ok => { if (ok) $('arBtn').style.display = 'block'; });
+EyeXR.supported().then(ok => { if (!ok) return; $('arChoice').hidden = false; $('go').classList.add('second'); });
 
 // ------------------------------------------------------------------ start
 async function common() {
@@ -187,7 +197,7 @@ async function common() {
   }, 1000);
   client.on('denied', (m) => {
     client.stopped = true; authDenied = true;
-    authDeniedMsg = (m && m.why) || 'Join token missing or wrong — scan the QR code on the dashboard again';
+    authDeniedMsg = (m && m.why) || 'Scan the QR code on the dashboard again.';
     try { if (!qs.get('k')) localStorage.removeItem('eye-k'); } catch (e) {}
     $('startMsg').innerHTML = `<b style="color:#ff6b6b">${authDeniedMsg}</b>`;
     $('xrStatus').innerHTML = `<b style="color:#ff6b6b">${authDeniedMsg}</b>`;
@@ -207,7 +217,7 @@ async function common() {
     arOriginPending = true;
     if (mode === 'xr' && xr && xr.setAutoOrigin()) {
       arOriginPending = false;
-      toast('AR auto-origin active — you are (0, 0) on the 3D map. Other AR phones auto-align when they see the same person.', 5000);
+      toast('This phone is the starting point of the map.', 4000);
       sendPose();
     }
   });
@@ -617,6 +627,31 @@ $('bImu').onclick = async () => {
 };
 
 // ------------------------------------------------------------------ render (video mode)
+// The status bar shows what matters at a glance; tap it for the technical line.
+let statusOpen = false;
+for (const s of ['status', 'xrStatus']) $(s).addEventListener('click', () => { statusOpen = !statusOpen; });
+function setHtml(el, html) { if (el._h !== html) { el._h = html; el.innerHTML = html; } }     // called every frame: touch the page only on change
+function statusBar(cam, trackText, cm) {
+  const world = client ? client.world : { tracks: [] }, on = client && client.connected, tr = world.tracks || [];
+  const hidden = tr.filter(t => !t.seenBy.includes(id) && t.self !== id).length, people = tr.length;
+  const place = !cam ? ['bad', 'Not on the map'] : cm != null ? [cm <= 15 ? 'ok' : cm <= 30 ? 'warn' : 'bad', `±${Math.max(1, cm).toFixed(0)} cm`] : ['ok', 'On the map'];
+  return `<div class="chips"><span class="chip ${on ? 'ok' : 'bad'}"><i></i>${on ? $e(S.name) : 'Reconnecting…'}</span><span class="chip ${place[0]}"><i></i>${place[1]}</span>` +
+    `<span class="chip">${people} ${people === 1 ? 'person' : 'people'}</span>${hidden ? `<span class="chip yel">${hidden} hidden</span>` : ''}</div>` +
+    (statusOpen ? `<div class="sdetail">${statusLine(cam, trackText)}</div>` : '');
+}
+const $e = (s) => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+/** The one thing the person holding the phone should do now, or nothing. */
+function xrHint(info) {
+  if (authDenied || aimT || $('xrMark').style.display === 'block') return '';
+  const w = (a, b) => `${a}<small>${b}</small>`, L = (client && client.layout) || {}, marks = (L.markers || []).length;
+  if (!info.tracking) return w('Move the phone slowly', 'It lost its place. Point it at something with a pattern, not a blank wall.');
+  if (!info.aligned) return performance.now() - xrStartT < 3000 ? w('Finding this phone…', 'Hold it steady.')
+    : mapReady ? w('Point at a wall you scanned', marks ? 'Or look at a marker.' : 'The phone finds itself from the picture.')
+      : marks ? w('Look at a marker', 'From 1 to 2 metres, for 2 seconds.') : w('Look at the same person as another phone', 'For 3 seconds. Or tap Align.');
+  if (!info.floorKnown) return w('Point at the floor once', 'So the heights are right.');
+  if (surveyOn) return w(`Scanning: ${surveyFrames} pictures`, 'Walk slowly and point the phone at the walls.');
+  return '';
+}
 function statusLine(cam, trackText) {
   const world = client ? client.world : { tracks: [], cams: [] };
   const cams = (world.cams || []).length, tracks = (world.tracks || []).length;
@@ -627,17 +662,17 @@ function statusLine(cam, trackText) {
 }
 function drawHudBanner(c2d, W, H, lw, border, title, sub) {
   c2d.save();
-  c2d.font = `700 ${Math.round(lw * 7)}px ui-monospace, Menlo, monospace`;
+  c2d.font = `700 ${Math.round(lw * 7)}px "Hanken Grotesk", system-ui, sans-serif`;
   const w1 = c2d.measureText(title).width;
-  c2d.font = `600 ${Math.round(lw * 5.2)}px ui-monospace, Menlo, monospace`;
+  c2d.font = `600 ${Math.round(lw * 5.2)}px "Hanken Grotesk", system-ui, sans-serif`;
   const w = Math.min(W - lw * 8, Math.max(w1, c2d.measureText(sub || '').width) + lw * 12), h = lw * 26;
   const x = (W - w) / 2, y = H * 0.42;
   c2d.fillStyle = 'rgba(0,0,0,0.78)'; c2d.fillRect(x, y, w, h);
   c2d.strokeStyle = border; c2d.lineWidth = lw; c2d.strokeRect(x, y, w, h);
   c2d.textAlign = 'center'; c2d.textBaseline = 'middle';
-  c2d.font = `700 ${Math.round(lw * 6.8)}px ui-monospace, Menlo, monospace`;
+  c2d.font = `700 ${Math.round(lw * 6.8)}px "Hanken Grotesk", system-ui, sans-serif`;
   c2d.fillStyle = border; c2d.fillText(title, W / 2, y + h * 0.34, w - lw * 6);
-  c2d.font = `600 ${Math.round(lw * 5.2)}px ui-monospace, Menlo, monospace`;
+  c2d.font = `600 ${Math.round(lw * 5.2)}px "Hanken Grotesk", system-ui, sans-serif`;
   c2d.fillStyle = '#ddd'; c2d.fillText(sub || '', W / 2, y + h * 0.70, w - lw * 6);
   c2d.restore();
 }
@@ -663,11 +698,11 @@ function render(now) {
     HUD.drawLocal(ctx, localDets, lw, now);
     hits = HUD.drawGhosts(ctx, cam, world, id, lw, now, localDets, { floorZ: G.floorOf(cam, client && client.layout && client.layout.floors) });
     if (S.mini && cam) HUD.drawMinimap(ctx, cam, world, layout, id, W - Math.min(W, H) * 0.34 - lw * 6, H - Math.min(W, H) * 0.34 - lw * 6, Math.min(W, H) * 0.34, lw);
-    if (authDenied) drawHudBanner(ctx, W, H, lw, '#FF4D5E', 'JOIN TOKEN MISSING OR WRONG', authDeniedMsg);
+    if (authDenied) drawHudBanner(ctx, W, H, lw, '#FF4D5E', 'This link is not valid', authDeniedMsg);
     else if (!cam) HUD.notLocalized(ctx, world, id, W, H, lw);
   }
-  $('status').innerHTML = authDenied ? `<b style="color:#ff6b6b">${authDeniedMsg}</b>`
-    : statusLine(cam, (autocal && autocal.status() && (autocal.active || tracker.source === 'auto')) ? autocal.status() : tracker.status());
+  setHtml($('status'), authDenied ? `<b style="color:#ff6b6b">${authDeniedMsg}</b>`
+    : statusBar(cam, (autocal && autocal.status() && (autocal.active || tracker.source === 'auto')) ? autocal.status() : tracker.status()));
 }
 
 function drawGrid(c2d, cam, lw, layout) {
@@ -705,6 +740,7 @@ let xrMarkIdx = 0, xrDetBusy = false, xrLastDet = performance.now(), xrBgBuf = [
 async function startXR() {
   $('start').style.display = 'none'; $('xrRoot').style.display = 'block'; $('bar').style.display = 'none'; canvas.style.display = 'none';
   mode = 'xr'; xrStartT = performance.now(); parallax.clear(); sendPose();
+  $('xrRoot').appendChild($('toast'));      // in AR only this layer is on screen
   const dpr = Math.min(2, window.devicePixelRatio || 1);
   const fit = () => { xc.width = Math.round(innerWidth * dpr); xc.height = Math.round(innerHeight * dpr); };
   fit(); addEventListener('resize', fit);
@@ -790,8 +826,8 @@ async function startXR() {
     if (arOriginPending && xr.setAutoOrigin()) { arOriginPending = false; }
     sendPose();
     if (authDenied) toast(authDeniedMsg, 15000);
-    else if (xr.alignSource === 'auto-origin') toast('AR active — this phone is (0, 0) on the 3D map. Other AR phones auto-align when they see the same person.', 5000);
-    else toast(xr.cameraAccess ? 'AR tracking on. Hold 2nd phone beside origin or look at same person for 3s to align.' : 'AR tracking on (no camera access on this phone: detection off, ghosts only). Tap Align.', 6000);
+    else if (xr.alignSource === 'auto-origin') toast('This phone is the starting point of the map.', 4000);
+    else toast(xr.cameraAccess ? 'AR is running.' : 'This phone does not share its AR picture: it shows people, but cannot find any itself.', xr.cameraAccess ? 2000 : 7000);
   }
   catch (e) { toast('AR failed: ' + e.message, 6000); setTimeout(() => location.reload(), 2500); }
 }
@@ -833,15 +869,12 @@ function drawXR(cam, info) {
   if (cam && S.grid) drawGrid(xctx, cam, lw, layout);
   HUD.tagLocal(localDets, world); HUD.drawLocal(xctx, localDets, lw, now);
   if (authDenied) {
-    drawHudBanner(xctx, W, H, lw, '#FF4D5E', 'JOIN TOKEN MISSING OR WRONG', authDeniedMsg);
+    drawHudBanner(xctx, W, H, lw, '#FF4D5E', 'This link is not valid', authDeniedMsg);
   } else if (cam) {
     hits = HUD.drawGhosts(xctx, cam, world, id, lw, now, localDets, { floorZ: G.floorOf(cam, client && client.layout && client.layout.floors) });
-    if (S.mini) HUD.drawMinimap(xctx, cam, world, layout, id, W - Math.min(W, H) * 0.34 - lw * 6, H - Math.min(W, H) * 0.34 - lw * 6, Math.min(W, H) * 0.34, lw);
-  } else if (xr && xr.align) {
-    drawHudBanner(xctx, W, H, lw, HUD.YEL, `AR ALIGNED (${xr.alignSource}) · STARTING TRACKING`, 'Move the phone slightly toward a textured floor or wall');
-  } else if (now - xrStartT < 3000) {
-    drawHudBanner(xctx, W, H, lw, HUD.YEL, 'CONNECTING & PLACING PHONE ON MAP…', 'First AR phone auto-places at (0, 0); hold steady or aim at floor');
-  } else HUD.notLocalized(xctx, world, id, W, H, lw);
+    const ms = Math.min(W, H) * 0.34, lift = $('xrHint').hidden ? 0 : 110 * W / innerWidth;       // clear of the instruction at the bottom
+    if (S.mini && !aimT) HUD.drawMinimap(xctx, cam, world, layout, id, W - ms - lw * 6, H - ms - lw * 6 - lift, ms, lw);
+  }
   const hasPts = !!(layout && layout.points && layout.points.length);
   $('reticle').style.display = ($('xrMark').style.display === 'block' && hasPts) ? 'block' : 'none';
   $('reticle').style.borderColor = info.hit ? 'var(--yel)' : '#f55';
@@ -849,8 +882,9 @@ function drawXR(cam, info) {
     : (!info.tracking && info.recovering) ? 'AR holding pose (move slowly / show floor or wall)'
     : !info.tracking ? 'AR: tracking lost (aim at textured wall or floor)'
     : !info.aligned ? 'AR · auto-aligning (look at same person, or tap Align)'
-    : 'AR 6-DoF' + (xr && xr.hasDepth ? '+Depth' : '') + ' · aligned by ' + xr.alignSource + (driftFixes ? ` · ${driftFixes} drift fixes` : '') + (info.quality ? ` · ±${Math.max(1, info.quality.cm).toFixed(0)} cm` : '') + (info.floorKnown ? '' : ' · <b>point at the floor once</b>') + (info.vioFixes ? ` · ${info.vioFixes} false moves removed` : '') + (surveyOn ? ` · <b>survey ${surveyFrames} key images</b>` : '');
-  $('xrStatus').innerHTML = authDenied ? `<b style="color:#ff6b6b">${authDeniedMsg}</b>` : statusLine(cam, t);
+    : 'AR 6-DoF' + (xr && xr.hasDepth ? '+Depth' : '') + ' · aligned by ' + xr.alignSource + (driftFixes ? ` · ${driftFixes} drift fixes` : '') + (info.quality ? ` · ±${Math.max(1, info.quality.cm).toFixed(0)} cm` : '') + (info.floorKnown ? '' : ' · floor height is a guess') + (info.vioFixes ? ` · ${info.vioFixes} false moves removed` : '') + (surveyOn ? ` · <b>survey ${surveyFrames} key images</b>` : '');
+  setHtml($('xrStatus'), authDenied ? `<b style="color:#ff6b6b">${authDeniedMsg}</b>` : statusBar(cam, t, info.quality ? info.quality.cm : null));
+  const hint = xrHint(info); setHtml($('xrHint'), hint); $('xrHint').hidden = !hint;
 }
 function xrMsg() {
   const pts = (client && client.layout && client.layout.points) || [];
@@ -858,11 +892,11 @@ function xrMsg() {
   $('xDo').style.display = hasPts ? '' : 'none';
   $('xSkip').style.display = hasPts ? '' : 'none';
   if (!hasPts) {
-    $('xMsg').innerHTML = 'Align <span>AR</span> across rooms';
-    $('xSub').innerHTML = '1) Let both phones see the same person for ~3s (auto-aligns), OR 2) Hold this phone right next to the calibrated phone facing the same direction and tap <b>Sync beside origin</b>, then carry it behind any wall.';
+    $('xMsg').innerHTML = 'Put this phone on the map';
+    $('xSub').innerHTML = 'Best: close this and look at a marker or a scanned wall. No markers? Hold this phone right beside one that is on the map, both facing the same way, and tap the button. That is less exact.';
   } else {
     $('xMsg').innerHTML = xrMarkIdx < pts.length ? `Aim the circle at floor point <span>${pts[xrMarkIdx].name}</span>` : 'All points done — tap <span>Done</span>';
-    $('xSub').textContent = 'Point the yellow circle at the floor mark, then tap Mark (2+ points), or tap Sync beside origin.';
+    $('xSub').textContent = 'Put the yellow circle on the floor mark and tap Mark. Do at least 2 marks.';
   }
 }
 $('xMark').onclick = () => { $('xrMark').style.display = 'block'; xrMarkIdx = 0; xrMsg(); };

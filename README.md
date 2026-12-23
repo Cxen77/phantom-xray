@@ -12,7 +12,7 @@ Inspired by Anduril’s EagleEye spatial situational awareness concept, EYE conn
 flowchart LR
     Phones["Phones / Cameras<br/>(WebXR ARCore · Markers+IMU · Floor Cal)"]
     Hub["Node.js Hub (server.js)<br/>HTTP/HTTPS · Binary WS · WebRTC Signaling"]
-    Worker["GPU Worker (gpu_worker.py)<br/>YOLO11 Pose/Seg · Depth Anything V2 · OSNet Re-ID"]
+    Worker["GPU Worker (gpu_worker.py)<br/>RF-DETR-Seg outlines · YOLO26 pose<br/>Room scan · Depth Anything V2 · Re-ID"]
     SLAM["Online Loop Closure (online_slam.py)<br/>Background ORB + Metric Depth + SQPnP"]
     Fusion["3D Fusion & Alignment (lib/)<br/>Covariance Tracking · Autocal · 3D Triangulation"]
     Dash["Live Dashboard (public/index.html)<br/>Top-Down Map · Feeds · Latency · Layout"]
@@ -26,8 +26,8 @@ flowchart LR
     Fusion --> Dash
 ```
 
-1. **Pose & Localization:** Phones determine 6-DoF camera pose `(K, R, C)` in the shared world using WebXR ARCore (`public/js/xr.js`), EYE fiducial markers + IMU (`public/js/markers.js`, `public/js/tracker.js`), walk-around auto-calibration (`lib/autocal.js`), a pre-built visual survey map (`survey.py`), or online RGB-D loop closure (`online_slam.py`).
-2. **Batched Vision & Depth (`gpu_worker.py`):** Live frames are batched across connected cameras (stale frames dropped per camera) and processed with YOLO11 Pose, YOLO11 Segmentation, Depth Anything V2 Metric Indoor, BoT-SORT optical-flow Camera Motion Compensation (CMC), and optional ONNX OSNet appearance Re-ID.
+1. **Pose & Localization:** Phones determine 6-DoF camera pose `(K, R, C)` in the shared world using WebXR ARCore (`public/js/xr.js`), EYE fiducial markers + IMU (`public/js/markers.js`, `public/js/tracker.js`), walk-around auto-calibration (`lib/autocal.js`), a room scan (`room_map.py`, `survey.py`), or online RGB-D loop closure (`online_slam.py`).
+2. **Batched Vision & Depth (`gpu_worker.py`):** Live frames are batched across connected cameras (stale frames dropped per camera) and processed with RF-DETR-Seg (body outlines), YOLO26m-pose (skeletons), Depth Anything V2 Metric Indoor, BoT-SORT optical-flow Camera Motion Compensation (CMC), and optional ONNX OSNet appearance Re-ID.
 3. **Spatial Fusion (`lib/fusion.js`):** Range estimation blends foot-ray intersections, anthropometric stature priors, binocular/hardware depth, metric neural depth, and handheld parallax triangulation (`public/js/parallax.js`). Confirmed tracks merge duplicate viewpoints via covariance gating and cross-camera appearance similarity.
 4. **Broadcast & X-Ray Projection (`public/js/hud.js`):** Each client re-projects shared 3D tracks and triangulated 3D skeletons (`lib/skeleton3d.js`) into its live viewfinder.
 
@@ -39,10 +39,30 @@ flowchart LR
 - **Anti-Drift Single-Phone AR Localization:**
   - **ZUPT & Rotation-Drift Guard (`RD-VIO`):** Suppresses handheld IMU/VIO jitter when stationary or wrist-panning (`public/js/xr.js`).
   - **Online RGB-D Loop Closure (`OnlineAnchor`):** Extracts masked static background ORB features lifted into 3D with `Depth Anything V2 Metric Indoor` and solves `SOLVEPNP_SQPNP` against earlier keyframes to smoothly correct accumulated ARCore drift (`online_slam.py`).
-- **False-Positive & Cloth Filtering:** Automatically selects `yolo11m-pose.pt` on CUDA (`~21 ms` FP16 on RTX 4060) and enforces anatomical skeleton + segmentation/depth consistency checks (`valid_human_pose`) to ignore jackets draped on chairs or flat wall textures.
+- **Outlines and skeletons:** on an NVIDIA GPU the worker uses RF-DETR-Seg (medium) for outlines and `yolo26m-pose.pt` for skeletons. A skeleton, outline and depth check (`valid_human_pose`) ignores jackets on chairs and flat pictures.
 - **Re-Identification & Persistent Memory:** Combines optical-flow CMC, `OSNet-x0.25` ONNX embeddings (`reid.onnx`), `45 s` dormant camera recovery, and a `60 s` hub gallery to preserve consistent `Person N` IDs across occlusions and turn-aways.
+- **Markers that place themselves:** stick printed markers anywhere and walk past them with one AR phone; the hub works out where they are (`lib/marker_map.js`). No measuring.
+- **Room scan:** walk through the rooms once with an AR phone. After that any phone finds itself from one picture (ALIKED + LightGlue + bundle adjustment).
+- **Accuracy check without a tape measure:** phones aim at the same spot from a few places and the dashboard shows how far off the x-ray is (`lib/aim_test.js`).
 - **Multi-Floor Support & 3D Skeletons:** Assign floor levels (`z` heights) and triangulate multi-view skeletons in true 3D (`3D from N cameras`).
 - **Offline Browser Fallback:** If the Python worker is disabled (`EYE_GPU=0`) or unreachable, phones fall back cleanly to on-device TensorFlow.js (`MoveNet` + `BodyPix` + `COCO-SSD`).
+
+---
+
+## How accurate is it?
+
+**Nothing below was measured with real phones yet.** Run the *Accuracy check* on the Calibration page to get the number for your phones and rooms.
+
+| What | Result | Measured on |
+|---|---|---|
+| Position of a phone that finds itself from the room scan | middle 5.1 cm, 95% within 8.0 cm, worst 9 cm; direction 1.1° | real recorded pictures (TUM RGB-D), **simulated** ARCore drift, real hub, worker and phone page (`scripts/e2e.js`) |
+| The same phone placed only once, no corrections | middle 14.1 cm, worst 27 cm | same run |
+| Room scan, one picture | 56 of 60 found, middle 1.9 cm, worst 9 cm (SIFT: 24 of 60) | real recorded pictures (`scripts/bench_reloc.py`) |
+| Self-placed markers | 10.7 cm after one walk, 7.2 cm there and back, 3.7 cm with three phones | simulation only |
+| People missed by the outline model | 41 of 456 (before, with YOLO11s: 121) | COCO pictures (`scripts/bench_worker.py`) |
+| False people | 9 in pictures with people (before: 4), 5 in empty rooms (before: 9) | same pictures |
+
+For the best result: put markers on both sides of each wall and next to doors, walk past them **there and back**, and scan every room. The accuracy check cannot see an error that shifts or scales the whole map; compare one known distance if that matters.
 
 ---
 
@@ -90,9 +110,9 @@ Choose whichever alignment workflow fits your deployment:
 | Mode | Devices | Setup | Accuracy & Behavior |
 |---|---|---|---|
 | **AR Mode + Online Loop Closure** | Android Chrome (ARCore WebXR over HTTPS) | Tap **Start AR mode** (`camera-access` + `depth-sensing`) | Markerless 6-DoF tracking; auto-places first phone at `(0, 0)`, aligns multi-phone teams via mutual sightings, and corrects VIO drift with online RGB-D keyframes. |
-| **Survey Map Relocalization** | Any camera / phone after 1 AR survey walk | Dashboard → Calibration → **Survey map** | Capture walls once from an aligned AR phone (`SIFT` or `DISK` + `SQPnP`). New cameras localize from a single snapshot with no markers or walkers. |
+| **Room scan** | Any camera / phone after 1 AR walk | Dashboard → Calibration → **Room scan** | Walk through the rooms once with an AR phone. Other phones then find themselves from one picture, and AR phones keep correcting their drift. |
 | **Walk-Around Auto-Calibrate** | Fixed / handheld cameras | Dashboard → **Auto-calibrate** | One or more people walk through shared camera views for 30–60 s; RANSAC + 2D similarity chaining aligns all cameras and heights. |
-| **EYE Markers + IMU** | All phones (incl. iOS Safari) | Dashboard → **Tracking markers** → Print | Sub-pixel corner detection + gravity vector solves 6-DoF pose per marker sighting (`1.5–9 cm`, `< 0.5°`), bridged by gyro between views. |
+| **EYE Markers + IMU** | All phones (incl. iOS Safari) | Dashboard → **Tracking markers** → Print | Markers place themselves when an AR phone walks past. Every later sighting puts a phone back on the map; the motion sensor bridges the time between sightings. |
 | **Floor Calibration** | Fixed tripods | Tap 4+ measured floor points `(x, y)` | Homography calibration for stationary setups (~5–15 cm); IMU allows panning. |
 
 ---
@@ -111,21 +131,23 @@ Choose whichever alignment workflow fits your deployment:
 | `EYE_SIM` / `EYE_RECORD` | `0` / `0` | Start with simulator active (`1`) or session recording enabled (`1`) |
 | `EYE_LOG` | enabled | Set `0` to disable JSONL diagnostic telemetry in `data/logs/eye.log.jsonl` |
 | `EYE_CERT` / `EYE_KEY` | `certs/` | Custom TLS certificate & private key paths (see `scripts/make_certs.sh`) |
+| `EYE_DATA` | `data/` | Folder for the layout, room scan, logs and recordings |
 
 ### GPU Worker & Visual SLAM (`gpu_worker.py`, `survey.py`)
 
 | Variable | Default | Description |
 |---|---|---|
 | `EYE_DEVICE` | `auto` | Force `cuda`, `mps`, or `cpu` |
-| `EYE_YOLO_POSE` | auto (`yolo11m-pose.pt` on CUDA, else `yolo11n-pose.pt`) | Override YOLO pose weights |
-| `EYE_YOLO_SEG` | `data/models/yolo11s-seg.pt` | Override YOLO segmentation weights |
+| `EYE_YOLO_POSE` | auto (`yolo26m-pose.pt` on CUDA, else `yolo11n-pose.pt`) | Override YOLO pose weights |
+| `EYE_SEG_MODEL` | `auto` (RF-DETR-Seg medium on CUDA, else YOLO) | `yolo`, or the name or folder of another RF-DETR-Seg size |
+| `EYE_YOLO_SEG` | `data/models/yolo11s-seg.pt` | YOLO outline weights; setting this also selects YOLO for outlines |
 | `EYE_IMGSZ` / `EYE_MAX_BATCH` | `640` / `8` | Inference resolution & max batched cameras per step |
 | `EYE_SEG_EVERY` / `EYE_RETINA` | `auto` / `auto` | Segmentation interval (`1` on CUDA) & high-res contour masks |
 | `EYE_OUTLINE_PTS` | `64` | Polygon vertex budget per silhouette |
 | `EYE_DEPTH` / `EYE_DEPTH_H` | `auto` / `392` | Enable/disable neural metric depth & input height (multiple of `14`) |
 | `EYE_DEPTH_MODEL` / `EYE_DEPTH_EVERY` | `Depth-Anything-V2-Metric-Indoor-Small-hf` / `1` | Metric depth HuggingFace ID & frame interval |
 | `EYE_REID` / `EYE_REID_EVERY` | `data/models/reid.onnx` / `4` | ONNX person Re-ID embedding path & recomputation cadence |
-| `EYE_SURVEY_FEATURES` | `sift` (`sift` or `disk`) | Feature extractor for pre-built survey maps (`disk` uses GPU via `kornia`) |
+| `EYE_SURVEY_FEATURES` | `auto` | Room scan features: `auto` (learned matching on a GPU, else SIFT), `room`, `sift` or `disk` |
 
 ---
 
@@ -142,6 +164,11 @@ npm test
 
 # Visual survey mapping & SQPnP relocalization tests
 .venv/bin/python test/survey_test.py       # Windows: .venv\Scripts\python.exe test\survey_test.py
+.venv/bin/python test/survey_test.py room  # the same with learned matching (needs the GPU)
+.venv/bin/python test/motion_proof_test.py
+
+# The whole chain on a real recording: real phone page, hub and worker, simulated ARCore drift (about 1.5 minutes)
+node scripts/e2e.js data/bench/tum
 ```
 
 ### Performance Benchmarks & Session Replay
@@ -167,14 +194,18 @@ node scripts/bench.js --session data/sessions/<timestamp>
 
 ```text
 ├── server.js                  # HTTP/HTTPS/WebSocket hub, WebRTC signaling, worker supervision
-├── gpu_worker.py              # Batched YOLO11 pose/seg, Depth Anything V2, BoT-SORT CMC, OSNet Re-ID
+├── gpu_worker.py              # Batched outlines (rfdetr_seg.py), YOLO pose, Depth Anything V2, BoT-SORT CMC, OSNet Re-ID
 ├── online_slam.py             # OnlineAnchor: single-phone background ORB + metric depth SQPnP loop closure
-├── survey.py                  # Offline/walk-through 3D visual feature map & single-shot relocalization
+├── survey.py                  # Room scan with SIFT on the CPU (fallback)
+├── room_map.py, bundle.py     # Room scan with learned matching, and its bundle adjustment
 ├── lib/
+│   ├── aim_test.js            # Accuracy check: phones aim at the same spot
 │   ├── align.js               # Mutual-sighting & drift alignment solver between AR and fixed cameras
 │   ├── autocal.js             # Multi-camera walk-around similarity RANSAC calibration
 │   ├── diaglog.js             # Persistent JSONL telemetry logger (data/logs/eye.log.jsonl)
 │   ├── fusion.js              # Multi-camera covariance tracker, 60s Re-ID gallery & duplicate merging
+│   ├── lan.js                 # Picks the Wi-Fi address for the QR code
+│   ├── marker_map.js          # Works out where the printed markers are
 │   ├── recorder.js            # Session recording to data/sessions/
 │   ├── skeleton3d.js          # Multi-view 3D keypoint triangulation
 │   ├── stats.js               # Rolling latency histograms
@@ -195,4 +226,4 @@ node scripts/bench.js --session data/sessions/<timestamp>
 
 - **Mobile WebXR Requirements:** Real-time camera access inside AR requires Android Chrome over HTTPS (`ngrok` or local CA via [`scripts/make_certs.sh`](scripts/make_certs.sh)) with `camera-access` support. Safari on iOS does not expose WebXR AR and uses Markers + IMU automatically.
 - **Mesh vs. Billboard X-Ray:** Single-camera detections render camera-aligned articulated silhouettes at solved 3D coordinates; multi-camera overlaps upgrade to true triangulated 3D skeletons.
-- **Licenses:** The EYE hub, browser clients, fusion engine, and tools are licensed under the **MIT License** ([LICENSE](LICENSE)). The optional GPU detector utilizes Ultralytics YOLO models (subject to Ultralytics AGPL-3.0 / enterprise licensing terms).
+- **Licenses:** The EYE hub, browser clients, fusion engine, and tools are licensed under the **MIT License** ([LICENSE](LICENSE)). The GPU worker downloads RF-DETR-Seg (Apache 2.0) and uses Ultralytics YOLO for skeletons (AGPL-3.0 or an Ultralytics enterprise licence): a closed or commercial product needs that licence or another pose model.

@@ -19,6 +19,14 @@ for (let i = 1; i <= 100; i++) r.add(i);
 const s = r.summary();
 ok(s.p50 === 51 && s.p95 === 95 && s.max === 100, `rolling stats p50/p95/max (${s.p50}/${s.p95}/${s.max})`);
 
+// ---------------------------------------------------------------- unit: the QR code must lead to an address phones can reach
+{
+  const v4 = (address, mac) => [{ family: 'IPv4', internal: false, address, mac }];
+  const ips = require('../lib/lan').lanIPs({ 'Ethernet 2': v4('192.168.56.1', '0a:00:27:00:00:0c'), 'vEthernet (WSL)': v4('172.20.0.1', '00:15:5d:01:02:03'), Bluetooth: v4('169.254.0.2', 'a0:00:00:00:00:01'),
+    'Wi-Fi': v4('192.168.1.31', 'a0:00:00:00:00:02'), Ethernet: v4('10.0.0.5', 'a0:00:00:00:00:03') });
+  ok(ips.map(x => x.ip).join() === '192.168.1.31,10.0.0.5,192.168.56.1,172.20.0.1', `Wi-Fi first, virtual network cards last (${ips.map(x => x.ip).join(', ')})`);
+}
+
 // ---------------------------------------------------------------- unit: coasting life cycle
 {
   const f = new Fusion();

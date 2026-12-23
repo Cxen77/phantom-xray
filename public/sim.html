@@ -7,15 +7,16 @@
 <title>EYE · simulator</title>
 <link rel="stylesheet" href="/css/eye.css">
 <style>
-  body { margin: 0; padding: 12px; }
+  body { margin: 0; padding: 12px; box-sizing: border-box; }
   header { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; flex-wrap: wrap; }
-  #grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 10px; }
+  #grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(420px, 100%), 1fr)); gap: 10px; }
   .v { position: relative; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: #000; }
   .v canvas { width: 100%; display: block; }
   .v .cap { position: absolute; left: 8px; top: 8px; font: 600 12px var(--font-mono); background: #0b0e15cc; padding: 4px 8px; border-radius: 6px; }
+  #simOff .card { display: grid; gap: 12px; }
   .v.you { border-color: var(--yel); }
   #top { width: 100%; display: block; background: var(--map-bg); border-radius: 12px; border: 1px solid var(--line); }
-  kbd { font: 11px ui-monospace; border: 1px solid #444; border-radius: 4px; padding: 1px 5px; }
+  kbd { font: 11px var(--font-mono); border: 1px solid #444; border-radius: 4px; padding: 1px 5px; }
 </style>
 </head>
 <body>
@@ -362,10 +363,15 @@ cams[0].client.on('sim-off', () => {
   if (document.getElementById('simOff')) return;
   paused = true;
   const d = document.createElement('div'); d.id = 'simOff';
-  d.style.cssText = 'position:fixed;inset:0;background:#000d;display:flex;align-items:center;justify-content:center;z-index:50;font:16px system-ui;color:#eee;text-align:center';
-  d.innerHTML = '<div><div class="logo" style="margin-bottom:12px">EYE<span>·</span>SIM</div>Simulation is <b>OFF</b> — only real cameras are connected.<br><br>Turn it on from the dashboard (<b>Simulation off</b> button, top right), then <button class="btn" onclick="location.reload()">Reload</button></div>';
+  d.className = 'startscreen';
+  d.innerHTML = '<div class="card"><div class="logo">EYE<span>·</span>SIM</div><p class="muted">The simulation is off, so only real phones are on the map. Turn it on to add three pretend cameras and a few pretend people.</p><button class="primary" id="simOnBtn">Turn simulation on</button><a class="btn" href="/">Back to the dashboard</a></div>';
   document.body.appendChild(d);
   cams.forEach(c => { c.client.stopped = true; try { c.client.ws.close(); } catch (e) {} });
+  document.getElementById('simOnBtn').onclick = (e) => {      // the same switch as on the dashboard
+    e.target.disabled = true;
+    const v = new EyeClient({ role: 'viewer', id: 'simswitch-' + Math.random().toString(36).slice(2, 7), name: 'simulator' });
+    v.on('config', (c) => { if (c.sim) location.reload(); else v.send({ type: 'sim', enabled: true }); });
+  };
 });
 
 // ground truth top view
@@ -381,7 +387,7 @@ function drawTop() {
   tctx.lineWidth = 1;
   cams.forEach(c => { const [u, v] = T(c.C[0], c.C[1]); tctx.fillStyle = c.you ? '#FFD400' : '#3CF0FF'; tctx.beginPath(); tctx.moveTo(u, v);
     const hf = 2 * Math.atan(Math.tan(c.fov * Math.PI / 360) * (VW / Math.max(VW, VH))); tctx.globalAlpha = 0.18; tctx.arc(u, v, 4 * k, -c.yaw - hf / 2, -c.yaw + hf / 2); tctx.closePath(); tctx.fill(); tctx.globalAlpha = 1;
-    tctx.beginPath(); tctx.arc(u, v, 5, 0, 7); tctx.fill(); tctx.fillStyle = '#ddd'; tctx.font = '11px ui-monospace'; tctx.fillText(c.name, u + 7, v - 6); });
+    tctx.beginPath(); tctx.arc(u, v, 5, 0, 7); tctx.fill(); tctx.fillStyle = '#ddd'; tctx.font = '600 12px "Hanken Grotesk", system-ui, sans-serif'; tctx.fillText(c.name, u + 7, v - 6); });
   people.forEach(p => { const [u, v] = T(p.p[0], p.p[1]); tctx.fillStyle = p.color; tctx.beginPath(); tctx.arc(u, v, 6, 0, 7); tctx.fill(); });
   // fused estimates (hollow) for comparison
   const oc = cams.find(c => c.autoRes && c.autoRes.via === 'origin');

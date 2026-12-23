@@ -22,11 +22,19 @@
     return [bx + (tx - bx) * t, by + (ty - by) * t];
   }
 
+  const FONT = '"Hanken Grotesk", system-ui, sans-serif';
+  function pill(ctx, x, y, w, h, r) { ctx.beginPath(); if (ctx.roundRect) ctx.roundRect(x, y, w, h, r); else ctx.rect(x, y, w, h); }
+  /** Rounded label whose bottom centre is at (x, y); pushed inwards so it never runs out of the picture. */
   function label(ctx, x, y, text, color, lw, bg) {
-    ctx.font = `700 ${Math.round(lw * 6.5)}px ui-monospace, Menlo, monospace`;
-    const w = ctx.measureText(text).width + lw * 5, h = lw * 9;
+    ctx.font = `700 ${Math.round(lw * 6.8)}px ${FONT}`;
+    const w = ctx.measureText(text).width + lw * 9, h = lw * 11, t = ctx.getTransform();
+    if (Math.abs(t.b) < 1e-6 && t.a > 0) {   // not turned: the edges of the picture are known
+      const x0 = -t.e / t.a + lw * 2, x1 = (ctx.canvas.width - t.e) / t.a - lw * 2, y0 = -t.f / t.d + lw * 2;
+      if (w < x1 - x0) x = Math.max(x0 + w / 2, Math.min(x1 - w / 2, x));
+      y = Math.max(y0 + h, y);
+    }
     ctx.fillStyle = bg || 'rgba(0,0,0,0.65)';
-    ctx.fillRect(x - w / 2, y - h, w, h);
+    pill(ctx, x - w / 2, y - h, w, h, h / 2); ctx.fill();
     ctx.fillStyle = color; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     ctx.fillText(text, x, y - h / 2);
     return { x: x - w / 2, y: y - h, w, h };
@@ -83,8 +91,8 @@
       }
       ctx.restore();
       if (d.kp) skeleton(ctx, d.kp, lw, 'rgba(255,212,0,0.95)');
-      const dist = d.world ? ` ${d.world.dist.toFixed(1)}m` : '';
-      label(ctx, x + w / 2, y - lw * 2, `${d.trackId ? 'Person ' + d.trackId + ' · ' : ''}${d.cls.toUpperCase()}${dist}`, '#111', lw, YEL);
+      const what = d.cls === 'person' ? (d.trackId ? 'Person ' + d.trackId : 'Person') : d.cls[0].toUpperCase() + d.cls.slice(1);
+      label(ctx, x + w / 2, y - lw * 2, what + (d.world ? ` · ${d.world.dist.toFixed(1)} m` : ''), '#111', lw, YEL);
     }
   }
 
@@ -175,7 +183,6 @@
       if (q.visible && q.inFrame && !coast && seenInImage(q.pts, localDets)) continue;   // I see this person directly
       const src = coast ? (tr.lastBy || (tr.shape && tr.shape.from)) : (tr.shape && tr.shape.from && others.includes(tr.shape.from)) ? tr.shape.from : (others[0] || tr.self);
       const sc = camOf(world, src);
-      const name = sc ? sc.name : src;
       const fade = coast ? Math.max(0.25, 1 - (tr.stale || 0) / 9000) : 1;
       if (q.visible && q.inFrame) {
         const P = q.pts;
@@ -208,8 +215,7 @@
         if (box3) {
           ctx.restore();
           const top = box3.y0 - lw * 4, cx = (box3.x0 + box3.x1) / 2;
-          const txt = team ? `◆ TEAM ${(camOf(world, tr.self) || {}).name || 'Person ' + tr.id} ${q.dist.toFixed(1)}m · 3D${fl}`
-            : `◆ X-RAY Person ${tr.id} ${q.dist.toFixed(1)}m · 3D from ${tr.seenBy.length} cameras${fl}`;
+          const txt = `${team ? (camOf(world, tr.self) || {}).name || 'Person ' + tr.id : 'Person ' + tr.id} · hidden · ${q.dist.toFixed(1)} m${fl}`;
           const l = label(ctx, cx, top - lw * 2, txt, '#111', lw, YEL);
           hits.push({ track: tr, src, x: Math.min(box3.x0, l.x), y: Math.min(top, l.y), w: Math.max(box3.x1 - box3.x0, l.w), h: box3.y1 - Math.min(top, l.y) });
           continue;
@@ -232,15 +238,14 @@
         }
         const xs = P.map(p => p[0]), ys = P.map(p => p[1]);
         const top = Math.min(...ys), cx = (Math.min(...xs) + Math.max(...xs)) / 2;
-        const txt = (coast ? `◇ LAST SEEN ${((tr.stale || 0) / 1000).toFixed(0)}s · Person ${tr.id} ${q.dist.toFixed(1)}m · ${name}`
-          : team ? `◆ TEAM ${(camOf(world, tr.self) || {}).name || 'Person ' + tr.id} ${q.dist.toFixed(1)}m`
-          : `◆ X-RAY Person ${tr.id} ${tr.cls.toUpperCase()} ${q.dist.toFixed(1)}m · via ${name}`) + fl;
+        const who = team ? (camOf(world, tr.self) || {}).name || 'Person ' + tr.id : tr.cls === 'person' ? 'Person ' + tr.id : tr.cls[0].toUpperCase() + tr.cls.slice(1);
+        const txt = (coast ? `${who} · last seen ${((tr.stale || 0) / 1000).toFixed(0)} s ago` : `${who} · hidden · ${q.dist.toFixed(1)} m`) + fl;
         const l = label(ctx, cx, top - lw * 2, txt, '#111', lw, coast ? 'rgba(255,212,0,0.55)' : YEL);
         hits.push({ track: tr, src, x: Math.min(Math.min(...xs), l.x), y: Math.min(top, l.y), w: Math.max(Math.max(...xs) - Math.min(...xs), l.w), h: Math.max(...ys) - Math.min(top, l.y) });
       } else {
         const ang = q.angle, right = ang > 0, behind = Math.abs(ang) > Math.PI / 2;
         let y = H * 0.5;
-        if (q.visible && !behind) y = Math.max(H * 0.15, Math.min(H * 0.85, q.foot[1]));
+        if (q.visible && !behind) y = Math.max(H * 0.15, Math.min(H * 0.55, q.foot[1]));
         const x = right ? W - lw * 14 : lw * 14;
         ctx.save(); ctx.translate(x, y);
         ctx.fillStyle = `rgba(255,212,0,${0.6 + 0.4 * pulse})`;
@@ -248,8 +253,8 @@
         ctx.beginPath(); ctx.moveTo(s, 0); ctx.lineTo(-s * 0.4, -Math.abs(s) * 0.8); ctx.lineTo(-s * 0.4, Math.abs(s) * 0.8); ctx.closePath(); ctx.fill();
         ctx.restore();
         const deg = Math.round(ang * 180 / Math.PI);
-        const lx = right ? W - lw * 42 : lw * 42;
-        const l = label(ctx, lx, y + lw * 18, `${coast ? 'last ' : ''}Person ${tr.id} ${tr.cls} ${q.dist.toFixed(1)}m ${deg > 0 ? '→' : '←'}${Math.abs(deg)}°${behind ? ' BEHIND' : ''}${fl}`, '#111', lw, coast ? 'rgba(255,212,0,0.55)' : YEL);
+        const lx = right ? W : 0;       // the label keeps itself inside the picture
+        const l = label(ctx, lx, y + lw * 22, `Person ${tr.id} · ${q.dist.toFixed(1)} m · ${behind ? 'behind you' : `${Math.abs(deg)}° ${right ? 'right' : 'left'}`}${fl}`, '#111', lw, coast ? 'rgba(255,212,0,0.55)' : YEL);
         hits.push({ track: tr, src, x: l.x, y: y - lw * 12, w: l.w, h: lw * 30 });
       }
     }
@@ -259,18 +264,17 @@
   /** Shown when this camera has no pose yet: say so, instead of silently drawing nothing. */
   function notLocalized(ctx, world, selfId, W, H, lw) {
     const n = ((world && world.tracks) || []).filter(t => !t.seenBy.includes(selfId)).length;
-    const lines = ['THIS CAMERA IS NOT ON THE MAP YET',
-      n ? `${n} ${n === 1 ? 'person is' : 'people are'} tracked by other cameras — calibrate to see them here` : 'Calibrate it to see people that other cameras track'];
+    const lines = ['This camera is not on the map yet',
+      n ? `Other cameras see ${n} ${n === 1 ? 'person' : 'people'}. Show this one a marker.` : 'Show it a marker, or use Auto-calibrate on the dashboard.'];
     ctx.save();
-    ctx.font = `700 ${Math.round(lw * 7)}px ui-monospace, Menlo, monospace`;
-    const w = Math.max(...lines.map(t => ctx.measureText(t).width)) + lw * 12, h = lw * 26;
+    ctx.font = `700 ${Math.round(lw * 8.5)}px ${FONT}`;
+    const w = Math.min(W - lw * 8, Math.max(...lines.map(t => ctx.measureText(t).width)) + lw * 20), h = lw * 32;
     const x = (W - w) / 2, y = H * 0.42;
-    ctx.fillStyle = 'rgba(0,0,0,0.7)'; ctx.fillRect(x, y, w, h);
-    ctx.strokeStyle = YEL; ctx.lineWidth = lw; ctx.strokeRect(x, y, w, h);
+    ctx.fillStyle = 'rgba(11,14,21,0.86)'; pill(ctx, x, y, w, h, lw * 8); ctx.fill();
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillStyle = YEL; ctx.fillText(lines[0], W / 2, y + h * 0.32);
-    ctx.font = `600 ${Math.round(lw * 5.5)}px ui-monospace, Menlo, monospace`;
-    ctx.fillStyle = '#ddd'; ctx.fillText(lines[1], W / 2, y + h * 0.7);
+    ctx.fillStyle = '#fff'; ctx.fillText(lines[0], W / 2, y + h * 0.32);
+    ctx.font = `500 ${Math.round(lw * 6.2)}px ${FONT}`;
+    ctx.fillStyle = '#c5ccd8'; ctx.fillText(lines[1], W / 2, y + h * 0.7, w - lw * 10);
     ctx.restore();
   }
 

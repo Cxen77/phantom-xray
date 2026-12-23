@@ -49,17 +49,7 @@ function allowed(req) {
 }
 
 // ---------------------------------------------------------------- network
-function lanIPs() {
-  const out = [];
-  for (const [name, list] of Object.entries(os.networkInterfaces())) {
-    for (const a of list || []) {
-      if (a.family === 'IPv4' && !a.internal && !/^169\.254\./.test(a.address)) out.push({ name, ip: a.address });
-    }
-  }
-  // prefer typical Wi-Fi / ethernet interfaces first
-  out.sort((a, b) => (/^(en|wl|eth)/.test(b.name) ? 1 : 0) - (/^(en|wl|eth)/.test(a.name) ? 1 : 0));
-  return out;
-}
+const lanIPs = () => require('./lib/lan').lanIPs(os.networkInterfaces());
 
 // ---------------------------------------------------------------- TLS (self-signed)
 function ensureCert() {

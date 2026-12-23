@@ -97,6 +97,19 @@ the survey map).
 - **An OSNet ONNX file** is not included: `scripts/export_reid.py` makes one from the official torchreid weights on the laptop and `scripts/check_reid.py` checks it (the export script could not be run on the Mac).
 - **Licence**: Ultralytics YOLO is AGPL-3.0; a closed or commercial product needs their licence or another model.
 
+### Round 5 (2026-12-23) — accuracy without LiDAR, better models, new screens
+Built and tested on the GPU laptop (RTX 4060). **Not yet run with real phones.** Results are in the README, "How accurate is it?".
+
+- **AR tracking**: the filter no longer removes real motion; the real lens and a measured floor are used; a phone shows its own error in cm.
+- **Markers place themselves** (`lib/marker_map.js`), no measuring.
+- **Room scan** with ALIKED + LightGlue and bundle adjustment (`room_map.py`, `bundle.py`); SIFT stays as the fallback.
+- **Outlines and skeletons**: RF-DETR-Seg medium and YOLO26m-pose. Fewer people are missed; false people in pictures with people went from 4 to 9.
+- **Accuracy check** on the Calibration page (`lib/aim_test.js`), no tape measure.
+- **End-to-end run** on a real recording with simulated drift (`scripts/e2e.js`).
+- **Screens**: setup guide, position error on the overview, one instruction at a time on the phone, messages now visible in AR, QR code with the Wi-Fi address instead of a virtual network card.
+
+**Next:** two or three real phones: markers there and back, scan the rooms, run the accuracy check, note the number here.
+
 ### Next test on the GPU laptop
 1. `git pull`, then `bash scripts/setup_gpu.sh` (or `scripts\setup_gpu.ps1` on Windows).
 2. `node server.js`, then `node scripts/bench.js --cams 4 --secs 20` → copy the table here.

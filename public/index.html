@@ -48,8 +48,19 @@
 
   /* KPI tiles */
   .kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; margin-bottom: 16px; }
-  .kpi .card-b { padding-top: 10px; }
-  .kv { font: 600 30px var(--font-mono); letter-spacing: -.02em; line-height: 1.1; display: flex; align-items: baseline; gap: 8px; }
+  .kpi .card-h { min-height: 0; padding-top: 14px; } .kpi .card-t { font-size: 13px; font-weight: 500; color: var(--muted-foreground); } .kpi .card-b { padding: 6px 18px 14px; }
+
+  /* setup guide */
+  .guide { margin-bottom: 16px; }
+  .guide .card-h { padding-bottom: 4px; }
+  .gsteps { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; padding: 8px 12px 12px; }
+  .gs { align-content: start; display: grid; grid-template-columns: 26px minmax(0, 1fr); gap: 2px 10px; text-align: left; padding: 12px; border-radius: 12px; border: 1px solid transparent; background: transparent; font: inherit; }
+  .gs:hover { background: var(--muted-bg); }
+  .gs .n { grid-row: span 2; width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; font: 600 12px var(--font-sans); border: 1.5px solid var(--border); color: var(--muted-foreground); }
+  .gs b { font: 600 14px/24px var(--font-sans); } .gs small { font-size: 12.5px; line-height: 1.45; color: var(--muted-foreground); }
+  .gs.now { background: var(--accent); border-color: color-mix(in oklab, var(--primary) 45%, transparent); } .gs.now .n { background: var(--primary); border-color: var(--primary); color: var(--primary-foreground); }
+  .gs.done .n { background: color-mix(in oklab, var(--success) 18%, transparent); border-color: transparent; color: var(--success); } .gs.done .n svg { width: 14px; height: 14px; stroke-width: 2.6; }
+  .kv { font: 600 26px var(--font-mono); letter-spacing: -.02em; line-height: 1.1; display: flex; align-items: baseline; gap: 8px; }
   .kv small { font: 500 13px var(--font-sans); color: var(--muted-foreground); letter-spacing: 0; }
   .ks { margin-top: 6px; font-size: 12.5px; color: var(--muted-foreground); display: flex; gap: 8px; align-items: center; flex-wrap: wrap; min-height: 21px; }
   .spark { display: block; width: 100%; height: 44px; margin-top: 12px; }
@@ -58,7 +69,7 @@
   .ov { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 16px; align-items: start; }
   .col { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
   .mapcard .card-h { flex-wrap: wrap; padding-bottom: 12px; }
-  #mapWrap { position: relative; height: max(380px, min(calc(100vh - 470px), 640px)); margin: 0 12px; border-radius: 12px; overflow: hidden; border: 1px solid var(--border); }
+  #mapWrap { position: relative; height: max(420px, calc(100vh - 372px)); margin: 0 12px; border-radius: 12px; overflow: hidden; border: 1px solid var(--border); }
   #map { width: 100%; height: 100%; display: block; cursor: crosshair; }
   body.walling #map { cursor: cell; }
   #empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; pointer-events: none; padding: 20px; }
@@ -90,13 +101,14 @@
   .emptyline { font-size: 13px; color: var(--muted-foreground); padding: 6px 0 2px; }
 
   /* cameras */
-  .camgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 16px; }
+  .camgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 16px; }
   .cam .card-h { padding-bottom: 12px; flex-wrap: wrap; }
   .cam .nm { font: 600 14px var(--font-mono); }
   .cam .tags { display: flex; gap: 6px; flex-wrap: wrap; }
   .cam .vwrap { position: relative; background: #000; display: none; margin: 0 12px; border-radius: 10px; overflow: hidden; }
   .cam video, .cam img.fb { width: 100%; display: block; background: #000; aspect-ratio: 16/9; object-fit: contain; }
   .cam img.fb { display: none; }
+  .cam .nopic { position: absolute; inset: 0; display: grid; place-items: center; color: #9ba5b5; font-size: 13px; }
   .cam .vtag { position: absolute; right: 8px; top: 8px; font: 600 10.5px var(--font-mono); color: #fff; background: #0009; padding: 2px 7px; border-radius: 999px; pointer-events: none; z-index: 2; }
   .cam canvas.ov { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
   .cam .meta { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 16px; padding: 14px 18px 18px; font-size: 12.5px; }
@@ -139,7 +151,8 @@
     border-radius: 8px; padding: 6px 9px; font-size: 12px; white-space: nowrap; display: none; transform: translate(-50%, -100%); z-index: 3; }
   .tip b { font-family: var(--font-mono); }
 
-  @media (max-width: 1200px) { .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } .ov { grid-template-columns: 1fr; } }
+  .ov .col.nocams #joinCard { order: -1; }
+  @media (max-width: 1100px) { .kpis, .gsteps { grid-template-columns: repeat(2, minmax(0, 1fr)); } .ov { grid-template-columns: 1fr; } #mapWrap { height: 56vh; } }
   @media (max-width: 900px) {
     body, body.collapsed { grid-template-columns: minmax(0, 1fr); }
     .main { grid-column: 1; }
@@ -151,7 +164,7 @@
   }
   @media (max-width: 640px) {
     .topbar { padding: 0 10px; gap: 6px; } .topbar .lbl, .topbar .crumb { display: none; }
-    .kpis { gap: 10px; } .kv { font-size: 24px; } .card-h { padding: 14px 14px 0; } .card-b { padding: 12px 14px 14px; }
+    .kpis { gap: 10px; } .kv { font-size: 22px; } .kpi .card-b { padding: 4px 14px 12px; } .gsteps { grid-template-columns: 1fr; gap: 2px; } .gs { padding: 9px 10px; } .ph .acts { margin-left: 0; } .card-h { padding: 14px 14px 0; } .card-b { padding: 12px 14px 14px; }
     #mapWrap { margin: 0 8px; height: 58vh; min-height: 300px; } .camgrid { grid-template-columns: 1fr; }
     .join { flex-direction: column; align-items: flex-start; }
   }
@@ -226,18 +239,24 @@
         </div>
       </div>
 
+      <div class="card guide" id="guide" hidden>
+        <div class="card-h"><h3 class="card-t">Get ready in four steps</h3><span class="grow"></span><button class="btn btn-sm btn-ghost" id="guideHide">Hide</button></div>
+        <div class="gsteps" id="gsteps"></div>
+      </div>
+
       <div class="kpis">
+        <div class="card kpi"><div class="card-h"><h3 class="card-t"><svg><use href="#i-target"/></svg>Position error</h3></div>
+          <div class="card-b"><div class="kv" id="kAcc">—</div><div class="ks" id="kAccSub">not measured yet</div></div></div>
         <div class="card kpi"><div class="card-h"><h3 class="card-t"><svg><use href="#i-cam"/></svg>Cameras</h3></div>
           <div class="card-b"><div class="kv" id="kCams">0</div><div class="ks" id="kCamsSub">none connected</div></div></div>
         <div class="card kpi"><div class="card-h"><h3 class="card-t"><svg><use href="#i-users"/></svg>People tracked</h3></div>
           <div class="card-b"><div class="kv" id="kPeople">0</div><div class="ks" id="kPeopleSub">nobody in view</div></div></div>
-        <div class="card kpi"><div class="card-h"><h3 class="card-t"><svg><use href="#i-pulse"/></svg>End-to-end delay</h3></div>
+        <div class="card kpi"><div class="card-h"><h3 class="card-t"><svg><use href="#i-pulse"/></svg>Delay, camera to phone</h3></div>
           <div class="card-b"><div class="kv" id="kE2e">—</div><div class="ks" id="kE2eSub">capture → other phone, 95th percentile</div></div></div>
-        <div class="card kpi"><div class="card-h"><h3 class="card-t"><svg><use href="#i-chip"/></svg>Detector</h3></div>
-          <div class="card-b"><div class="kv" id="kDet">—</div><div class="ks" id="kDetSub">…</div></div></div>
       </div>
 
       <div class="ov">
+        <div class="col">
         <div class="card mapcard">
           <div class="card-h">
             <h3 class="card-t"><svg><use href="#i-map"/></svg>Shared map</h3>
@@ -248,7 +267,7 @@
               <button class="on" id="tTrails">Trails</button>
               <button id="tWall"><svg class="i" style="width:13px;height:13px;vertical-align:-2px"><use href="#i-pen"/></svg> Draw walls</button>
             </div>
-            <button class="btn btn-sm btn-ghost" id="tClearWalls">Clear walls</button>
+            <button class="btn btn-sm btn-ghost" id="tClearWalls" hidden>Clear walls</button>
           </div>
           <div id="mapWrap">
             <canvas id="map"></canvas>
@@ -256,20 +275,46 @@
               <div class="card">
                 <span class="badge info">Waiting for cameras</span>
                 <h4>No cameras connected yet</h4>
-                <div class="note" style="margin:0">Scan the QR code with a phone on the same Wi-Fi and tap <b>Start camera</b>. Each phone appears here with what it can see.</div>
+                <div class="note" style="margin:0">Scan the QR code with a phone on the same Wi-Fi and tap <b>Start AR mode</b>. It appears here with what it can see.</div>
               </div>
             </div>
           </div>
           <div class="legend">
             <span><i style="background:var(--cam)"></i>Camera and its view</span>
-            <span><i style="background:var(--person);box-shadow:0 0 0 1.5px var(--person-ring)"></i>Person (fused)</span>
+            <span><i style="background:var(--person);box-shadow:0 0 0 1.5px var(--person-ring)"></i>Person</span>
             <span><i class="ring"></i>Last seen</span>
             <span><i style="background:var(--map-ink)"></i>Floor point / marker</span>
-            <span class="muted">dashed line: the camera that sees the person now · 1 m grid</span>
+            <span class="muted">Dashed line: who sees them now. Squares are 1 m.</span>
           </div>
         </div>
 
-        <div class="col">
+      <div class="card" id="camsCard">
+        <div class="card-h">
+          <h3 class="card-t"><svg><use href="#i-cam"/></svg>Live camera feeds</h3>
+          <span class="grow"></span>
+          <span class="badge" id="camsBadge">0</span>
+          <button class="btn btn-sm btn-ghost" id="openCamsTab">Full view</button>
+        </div>
+        <div class="card-b"><div id="camsOverviewSlot"><div class="camgrid" id="cams"></div></div></div>
+      </div>
+        </div>
+        <div class="col nocams" id="ovCol">
+          <div class="card" id="peopleCard">
+            <div class="card-h"><h3 class="card-t"><svg><use href="#i-users"/></svg>People</h3><span class="grow"></span><span class="badge" id="peopleBadge">0</span></div>
+            <div class="card-b" style="padding-top:6px"><div class="people" id="tracks"><div class="emptyline">Nobody tracked right now.</div></div></div>
+          </div>
+          <div class="card" id="calCard">
+            <div class="card-h"><h3 class="card-t"><svg><use href="#i-target"/></svg>Phones</h3><span class="grow"></span><span class="badge" id="calBadge">0 / 0 placed</span><button class="btn btn-sm btn-ghost" id="openCalTab">Setup</button></div>
+            <div class="card-b" style="padding-top:6px">
+              <div class="people" id="calList"><div class="emptyline">No cameras connected yet.</div></div>
+              <div class="row" style="margin-top:10px">
+                <button class="btn btn-sm" id="ovAcStart"><svg class="i"><use href="#i-play"/></svg>Auto-calibrate</button>
+                <button class="btn btn-sm" id="ovAcApply" disabled><svg class="i"><use href="#i-check"/></svg>Apply</button>
+                <button class="btn btn-sm btn-ghost" id="ovAcStop" style="display:none">Stop</button>
+              </div>
+              <div id="ovAcStatus" class="small muted" style="margin-top:8px;line-height:1.45"></div>
+            </div>
+          </div>
           <div class="card" id="joinCard">
             <div class="card-h"><h3 class="card-t"><svg><use href="#i-qr"/></svg>Add a camera</h3></div>
             <div class="card-b">
@@ -290,48 +335,23 @@
               <div class="facts" id="ngrokBox"></div>
             </div>
           </div>
-          <div class="card" id="calCard">
-            <div class="card-h"><h3 class="card-t"><svg><use href="#i-target"/></svg>Calibration status</h3><span class="grow"></span><span class="badge" id="calBadge">0 / 0 placed</span><button class="btn btn-sm btn-ghost" id="openCalTab">Setup</button></div>
-            <div class="card-b" style="padding-top:6px">
-              <div class="people" id="calList"><div class="emptyline">No cameras connected yet.</div></div>
-              <div class="row" style="margin-top:10px">
-                <button class="btn btn-sm btn-primary" id="ovAcStart"><svg class="i"><use href="#i-play"/></svg>Auto-calibrate</button>
-                <button class="btn btn-sm" id="ovAcApply" disabled><svg class="i"><use href="#i-check"/></svg>Apply</button>
-                <button class="btn btn-sm btn-ghost" id="ovAcStop" style="display:none">Stop</button>
-              </div>
-              <div id="ovAcStatus" class="small muted" style="margin-top:8px;line-height:1.45"></div>
-            </div>
-          </div>
-          <div class="card" id="peopleCard">
-            <div class="card-h"><h3 class="card-t"><svg><use href="#i-users"/></svg>People</h3><span class="grow"></span><span class="badge" id="peopleBadge">0</span></div>
-            <div class="card-b" style="padding-top:6px"><div class="people" id="tracks"><div class="emptyline">Nobody tracked right now.</div></div></div>
-          </div>
         </div>
       </div>
 
-      <div class="card" id="camsCard" style="margin-top:16px">
-        <div class="card-h">
-          <h3 class="card-t"><svg><use href="#i-cam"/></svg>Live camera feeds</h3>
-          <span class="grow"></span>
-          <span class="badge" id="camsBadge">0</span>
-          <button class="btn btn-sm btn-ghost" id="openCamsTab">Full view</button>
-        </div>
-        <div class="card-b"><div id="camsOverviewSlot"><div class="camgrid" id="cams"></div></div></div>
-      </div>
     </section>
 
     <!-- ======================================================= CAMERAS -->
     <section class="page" id="page-cameras">
-      <div class="ph"><div><h1>Cameras</h1><p>Every connected phone or camera, where it is on the map and what it detects. Live stream starts automatically (with JPEG relay fallback over ngrok).</p></div></div>
+      <div class="ph"><div><h1>Cameras</h1><p>Live picture, position and detections of every connected phone or camera.</p></div></div>
       <div id="camsPageSlot"></div>
     </section>
 
     <!-- ======================================================= CALIBRATION -->
     <section class="page" id="page-calibration">
-      <div class="ph"><div><h1>Calibration</h1><p>Give every camera its position and direction on the shared map.</p></div></div>
+      <div class="ph"><div><h1>Calibration</h1><p>Teach the system the rooms, place every camera, and check how exact it is.</p></div></div>
       <div class="two">
         <div class="col">
-          <div class="card">
+          <div class="card" id="mkCard">
             <div class="card-h"><h3 class="card-t"><svg><use href="#i-print"/></svg>Tracking markers</h3></div>
             <div class="card-b">
               <ol class="steps">
@@ -363,7 +383,7 @@
         </div>
         </div>
         <div class="col">
-          <div class="card">
+          <div class="card" id="aimCard">
             <div class="card-h"><h3 class="card-t"><svg><use href="#i-check"/></svg>Accuracy check — how far off is the x-ray?</h3></div>
             <div class="card-b">
               <p class="note">Pick a small spot everyone can see, such as a light switch. Each phone in AR mode aims its red cross at it and taps, <b>from 2 places a few steps apart</b>. If all phones knew exactly where they are, their sight lines would meet; by how much they miss is how far off one phone draws what another one sees.</p>
@@ -372,8 +392,8 @@
               <div id="refindOut" class="note" style="margin:0"></div>
             </div>
           </div>
-          <div class="card">
-            <div class="card-h"><h3 class="card-t"><svg><use href="#i-target"/></svg>Survey map — cameras place themselves</h3></div>
+          <div class="card" id="svCard">
+            <div class="card-h"><h3 class="card-t"><svg><use href="#i-target"/></svg>Room scan — phones find themselves</h3></div>
             <div class="card-b">
               <p class="note">Walk slowly through every room once with an aligned AR phone, pointing it at the walls. Afterwards every camera finds its own position from one picture, and AR phones keep checking themselves against the map while they walk. Needs the detection worker.</p>
               <div class="row" style="align-items:flex-end">
@@ -471,6 +491,7 @@ function show(view, focus) {
   if (location.hash.slice(1) !== view) history.replaceState(null, '', '#' + view);
   if (view === 'latency') drawLatChart();
 }
+addEventListener('hashchange', () => show(location.hash.slice(1)));
 document.querySelectorAll('.navi[data-view]').forEach(n => n.onclick = () => show(n.dataset.view, n.dataset.focus));
 $('addCamBtn').onclick = () => show('overview', 'joinCard');
 $('openCamsTab').onclick = () => show('cameras');
@@ -534,6 +555,7 @@ client.on('world', (w) => {
 });
 
 // ---------------------------------------------------------------- summary + KPI tiles
+let survey = {}, aim = { on: false, target: 0, spots: [] };
 let lastStats = {}, lastInfo = null, detRate = null, lastInferN = null, lastInferT = 0;
 function renderKpis() {
   const cams = world.cams, tracks = world.tracks;
@@ -548,7 +570,9 @@ function renderKpis() {
   $('kPeopleSub').innerHTML = !tracks.length ? 'nobody in view' : `${multi} seen by 2+ cameras${coast ? ` · <span class="badge">${coast} last seen</span>` : ''}`;
   const d = new Date();
   $('summary').textContent = `${d.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' })} · ${cams.length} camera${cams.length === 1 ? '' : 's'} · ${live.length} ${live.length === 1 ? 'person' : 'people'} tracked` + (simOn ? ' · simulation on' : '');
-  renderCalStatus();
+  $('ovCol').classList.toggle('nocams', !cams.length);
+  $('tClearWalls').hidden = !((layout && layout.walls) || []).length;
+  renderCalStatus(); renderAccuracyKpi(); renderGuide();
 }
 function renderLatencyKpi() {
   const e = lastStats.e2e_display, h = lastStats.capture_to_hub;
@@ -556,16 +580,32 @@ function renderLatencyKpi() {
   if (!s) { $('kE2e').innerHTML = '—'; $('kE2eSub').textContent = 'no frames yet'; return; }
   const over = s.p95 > 150;
   $('kE2e').innerHTML = `${Math.round(s.p95)}<small>ms</small>`;
-  $('kE2eSub').innerHTML = `<span class="badge ${over ? 'warn' : 'ok'}">${icon(over ? 'alert' : 'check', 'width:12px;height:12px')}${over ? 'over' : 'within'} 150 ms target</span> ${e ? 'p50 ' + Math.round(e.p50) + ' ms' : 'capture → hub'}`;
+  $('kE2eSub').innerHTML = `<span class="badge ${over ? 'warn' : 'ok'}">${icon(over ? 'alert' : 'check', 'width:12px;height:12px')}${over ? 'over' : 'within'} 150 ms</span> ${e ? 'to another phone' : 'to the hub'}`;
 }
-function renderDetectorKpi() {
-  const g = (lastInfo && lastInfo.gpu) || {};
-  const inf = lastStats.infer;
-  if (g.status === 'off' || g.status === 'missing') { $('kDet').innerHTML = 'Phones'; $('kDetSub').innerHTML = '<span class="badge">server detector off</span> detecting on each phone'; return; }
-  if (!g.ready) { $('kDet').innerHTML = '…'; $('kDetSub').innerHTML = `<span class="badge warn">${esc(g.status || 'starting')}</span> loading models`; return; }
-  $('kDet').innerHTML = detRate != null ? `${detRate.toFixed(0)}<small>frames/s</small>` : `${g.ms || '—'}<small>ms</small>`;
-  $('kDetSub').innerHTML = `<span class="badge ok dot">${esc(g.device || 'GPU')}</span>${inf ? ' model ' + Math.round(inf.p50) + ' ms' : ''}`;
+/** The number that matters most: how far off are the phones? From the accuracy check if one was made, else from walking. */
+function renderAccuracyKpi() {
+  const a = aim.between || aim.same, r = lastStats.refind_cm;
+  const cm = a ? a.median : r ? r.p50 : null;
+  $('kAcc').innerHTML = cm == null ? '—' : `${cm < 10 ? cm.toFixed(1) : Math.round(cm)}<small>cm</small>`;
+  $('kAccSub').innerHTML = cm == null ? 'not measured yet' : `<span class="badge ${cm <= 15 ? 'ok' : cm <= 30 ? 'warn' : 'bad'}">${cm <= 15 ? 'good' : cm <= 30 ? 'fair' : 'poor'}</span> ${a ? (aim.between ? 'between phones, measured' : 'one phone with itself') : 'drift found while walking'}`;
 }
+/** Setup guide: ticks itself off, and points at the first thing still to do. */
+function renderGuide() {
+  const cams = world.cams.filter(c => !c.sim), placed = cams.filter(c => c.calibrated).length, mk = ((layout && layout.markers) || []).length;
+  const steps = [
+    [cams.length > 0, 'Connect a phone', cams.length ? `${cams.length} connected` : 'Scan the QR code and start AR mode', () => show('overview', 'joinCard')],
+    [cams.length > 0 && placed === cams.length, 'Place every phone', !cams.length ? 'The first AR phone sets the origin' : `${placed} of ${cams.length} on the map`, () => show('overview', 'calCard')],
+    [!!survey.built || mk >= 2, 'Teach it the rooms', [survey.built ? 'room scan ready' : '', mk ? `${mk} marker${mk === 1 ? '' : 's'}` : ''].filter(Boolean).join(', ') || 'Scan the rooms, stick up markers, or both', () => show('calibration', survey.available === false ? 'mkCard' : 'svCard')],
+    [!!(aim.between || aim.same), 'Check the accuracy', aim.between || aim.same ? `${(aim.between || aim.same).median} cm` : 'Aim at a spot from two places', () => show('calibration', 'aimCard')],
+  ];
+  const now = steps.findIndex(s => !s[0]);
+  $('guide').hidden = now < 0 || simOn || localStorage.getItem('eye-guide') === 'off';
+  const html = steps.map((s, i) => `<button class="gs ${s[0] ? 'done' : i === now ? 'now' : ''}" data-g="${i}"><span class="n">${s[0] ? icon('check') : i + 1}</span><b>${s[1]}</b><small>${esc(s[2])}</small></button>`).join('');
+  if ($('gsteps').dataset.h !== html) { $('gsteps').dataset.h = html; $('gsteps').innerHTML = html; }
+  renderGuide.go = steps.map(s => s[3]);
+}
+$('gsteps').onclick = (e) => { const b = e.target.closest('[data-g]'); if (b) renderGuide.go[+b.dataset.g](); };
+$('guideHide').onclick = () => { localStorage.setItem('eye-guide', 'off'); renderGuide(); };
 
 // ---------------------------------------------------------------- latency page + recording
 const LAT_ROWS = [
@@ -592,7 +632,7 @@ function loadStats() {
     const on = recording && recording.on;
     for (const b of [$('recBtn'), $('recBtn2')]) { b.querySelector('span').textContent = on ? `Stop recording · ${recording.secs}s` : 'Record session'; b.classList.toggle('on', !!on); }
     $('recInfo').innerHTML = recording && recording.dir ? `<span class="badge ${on ? 'bad dot' : 'ok'}">${on ? 'recording' : 'saved'}</span> <code>data/sessions/${esc(recording.dir)}</code> · ${recording.messages} messages · ${recording.frames} frames · ${recording.mb} MB` : 'Not recording.';
-    renderLatencyKpi(); renderDetectorKpi(); renderRefind();
+    renderLatencyKpi(); renderAccuracyKpi(); renderRefind();
     if ($('page-latency').classList.contains('on')) drawLatChart();
   }).catch(() => {});
 }
@@ -669,7 +709,7 @@ function loadInfo() {
     const key = links.map(l => l.url).join();
     if (key !== joinLinks.map(l => l.url).join()) { joinLinks = links; joinIdx = 0; showJoin(); }
     const st = info.ngrok, g = info.gpu || {};
-    const det = g.ready ? `<span class="badge ok dot">ready</span> ${esc(g.device || 'GPU')}${g.ms ? ' · ' + g.ms + ' ms' : ''}`
+    const det = g.ready ? `<span class="badge ok dot">ready</span> ${esc(g.device || 'GPU')}${g.ms ? ' · ' + g.ms + ' ms' : ''}${detRate ? ' · ' + detRate.toFixed(0) + ' pictures/s' : ''}`
       : g.status === 'off' || g.status === 'missing' ? '<span class="badge">off</span> phones detect on their own'
       : `<span class="badge warn">${esc(g.status || 'starting')}</span> loading models…`;
     const pubDash = info.public ? info.public + '/' + k : '';
@@ -680,7 +720,6 @@ function loadInfo() {
       : st === 'off' ? 'Same Wi-Fi only (ngrok disabled).'
       : `<span class="badge warn">ngrok: ${esc(st)}</span> ${esc(info.ngrokMsg || '')}`;
     $('ngrokBox').innerHTML = `<div><span class="k">Detector</span><span>${det}</span></div><div><span class="k">Network</span><span>${net}</span></div>`;
-    renderDetectorKpi();
   }).catch(() => {});
 }
 function showJoin() {
@@ -709,6 +748,11 @@ function camLabel(c) {
   const tag = 'Cam ' + camIndices.get(c.id);
   return (c.name && !/^CAM-/i.test(c.name) && c.name !== c.id) ? `${tag} (${c.name})` : tag;
 }
+/** How a camera knows its place, in words. */
+function trackText(c) {
+  const t = c.track || '', words = { 'AR/map': 'AR, checked against the room scan', 'AR/marker': 'AR, placed by markers', 'AR/auto-origin': 'AR, this phone is the origin', 'AR/sighting': 'AR, placed because another camera saw it', 'AR/peer-sync': 'AR, placed beside another phone', 'AR/floor points': 'AR, placed by floor points', 'AR (not aligned)': 'AR, not on the map yet' };
+  return words[t] || (t.startsWith('AR/auto') ? 'AR, placed by a walking person' : t) || (c.pose ? 'placed' : c.ar ? 'AR, not on the map yet' : 'not on the map yet');
+}
 function renderCalStatus() {
   const cams = world.cams || [];
   const placed = cams.filter(c => c.calibrated).length;
@@ -716,10 +760,8 @@ function renderCalStatus() {
   $('calBadge').className = 'badge ' + (!cams.length ? '' : placed === cams.length ? 'ok' : 'warn');
   $('calList').innerHTML = cams.length ? cams.map(c => {
     const cls = c.calibrated ? '' : ' coast';
-    const method = c.track || (c.pose ? 'calibrated' : (c.ar ? 'waiting for AR align / sync' : 'not calibrated'));
-    const pos = c.pose ? `(${c.pose.C[0].toFixed(1)}, ${c.pose.C[1].toFixed(1)}) h ${c.pose.C[2].toFixed(1)}m` : (c.ar ? 'AR' : 'video');
     return `<div class="prow"><span class="pd${cls}" style="background:${c.calibrated ? 'var(--success)' : 'transparent'};border-color:var(--warning);box-shadow:none"></span><b>${esc(camLabel(c))}</b>` +
-      `<span class="pv">${esc(method)}</span><span class="pp">${esc(pos)}</span></div>`;
+      `<span class="pv" title="${esc(trackText(c))}" style="grid-column:2/-1">${esc(trackText(c))}</span></div>`;
   }).join('') : '<div class="emptyline">No cameras connected yet.</div>';
   const m = lastAutocal;
   $('ovAcStart').disabled = !cams.length;
@@ -732,8 +774,7 @@ function renderCalStatus() {
     $('ovAcStatus').innerHTML = $('svStatus').innerHTML;
   } else {
     $('ovAcStatus').textContent = cams.some(c => !c.calibrated)
-      ? 'Start AR on first phone for (0,0) auto-origin, or click Auto-calibrate and walk across views.'
-      : cams.length ? 'All connected cameras are calibrated on the shared map.' : '';
+      ? 'A phone finds its place when it sees a marker or a scanned wall. Fixed cameras: press Auto-calibrate and walk through their views.' : '';
   }
 }
 function refreshOrigin() {
@@ -749,7 +790,6 @@ $('ovAcStart').onclick = startAutocal;
 $('acStop').onclick = () => client.send({ type: 'autocal-stop' });
 $('ovAcStop').onclick = () => client.send({ type: 'autocal-stop' });
 // survey map
-let survey = {};
 function renderSurvey() {
   const sel = $('svCam'), cur = sel.value, ar = world.cams.filter(c => c.ar);
   const opts = ar.map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('');
@@ -782,7 +822,6 @@ client.on('autocal-status', (m) => {
 
 // ---------------------------------------------------------------- accuracy check
 for (const [id, action] of [['aimStart', 'start'], ['aimNext', 'next'], ['aimUndo', 'undo'], ['aimStop', 'stop']]) $(id).onclick = () => client.send({ type: 'aim-test', action });
-let aim = { on: false, target: 0, spots: [] };
 function renderAim() {
   $('aimStart').disabled = !aim.on && !world.cams.some(c => c.ar && !c.sim);
   $('aimStart').lastChild.textContent = aim.on ? 'Start again' : 'Start';
@@ -800,7 +839,7 @@ function renderRefind() {
   const r = lastStats.refind_cm, d = lastStats.refind_deg;
   $('refindOut').innerHTML = r ? `<b>While walking:</b> when a phone saw a marker or scanned wall again, it had drifted ${r.p50} cm${d ? ` and ${d.p50}°` : ''} in the middle case, 95% within ${r.p95} cm (${r.n} times).` : '<b>While walking:</b> each time a phone sees a marker or scanned wall again, its drift since the last one is shown here.';
 }
-client.on('aim-status', (m) => { aim = m; renderAim(); });
+client.on('aim-status', (m) => { aim = m; renderAim(); renderAccuracyKpi(); renderGuide(); });
 
 // ---------------------------------------------------------------- layout editor
 const delBtn = (i) => `<button class="btn btn-ghost btn-icon btn-sm" data-del="${i}" title="Remove">${icon('x')}</button>`;
@@ -920,18 +959,18 @@ function startJpegFallback(id, el) {
   const v = el.querySelector('video'), fb = el.querySelector('img.fb'), vt = el.querySelector('.vtag');
   if (v && v.srcObject && v.videoWidth > 0) return; // WebRTC already delivering frames
   v.style.display = 'none'; fb.style.display = 'block';
-  vt.textContent = 'Live JPEG';
+  vt.textContent = '';
   const kq = window.eyeToken ? '&k=' + encodeURIComponent(window.eyeToken) : '';
   const pull = () => {
     if (el.dataset.watching !== '1' || !cards.has(id)) return;
-    if (v && v.srcObject && v.videoWidth > 0) { v.style.display = 'block'; fb.style.display = 'none'; vt.textContent = 'WebRTC'; return; }
+    if (v && v.srcObject && v.videoWidth > 0) { v.style.display = 'block'; fb.style.display = 'none'; vt.textContent = 'Live · video'; return; }
     if (document.hidden) { el._fbTimer = setTimeout(pull, 400); return; }
-    fb.onload = () => {
+    fb.onload = () => { fb.style.visibility = ''; vt.textContent = 'Live · pictures';
       const cam = (world.cams || []).find(x => x.id === id);
       if (cam) drawCamOverlay(el, cam);
       if (el.dataset.watching === '1') el._fbTimer = setTimeout(pull, 110);
     };
-    fb.onerror = () => { if (el.dataset.watching === '1') el._fbTimer = setTimeout(pull, 600); };
+    fb.onerror = () => { fb.style.visibility = 'hidden'; vt.textContent = ''; if (el.dataset.watching === '1') el._fbTimer = setTimeout(pull, 600); };
     fb.src = `/api/frame?id=${encodeURIComponent(id)}${kq}&t=${Date.now()}`;
   };
   pull();
@@ -948,7 +987,7 @@ function startFeed(id, el) {
   client.watch(id).then(stream => {
     if (el.dataset.watching !== '1') return;
     v.srcObject = stream; v.play().catch(() => {});
-    v.onloadeddata = () => { if (v.videoWidth > 0) { clearTimeout(el._fbTimer); fb.style.display = 'none'; v.style.display = 'block'; vt.textContent = 'WebRTC'; } };
+    v.onloadeddata = () => { if (v.videoWidth > 0) { clearTimeout(el._fbTimer); fb.style.display = 'none'; v.style.display = 'block'; vt.textContent = 'Live · video'; } };
   }).catch(() => {
     if (el.dataset.watching === '1') startJpegFallback(id, el);
   });
@@ -970,7 +1009,7 @@ function renderCams() {
     if (!el) {
       el = document.createElement('div'); el.className = 'card cam';
       el.innerHTML = `<div class="card-h"><svg class="i" style="color:var(--cam)"><use href="#i-cam"/></svg><span class="nm"></span><span class="tags"></span><span class="grow"></span><button class="btn btn-sm vw">${icon('play')}View</button></div>` +
-        `<div class="vwrap"><video playsinline muted autoplay></video><img class="fb" alt="Camera live preview"><canvas class="ov"></canvas><span class="vtag"></span></div><div class="meta"></div>`;
+        `<div class="vwrap"><video playsinline muted autoplay></video><span class="nopic">No picture from this phone yet</span><img class="fb" alt=""><canvas class="ov"></canvas><span class="vtag"></span></div><div class="meta"></div>`;
       el.querySelector('.vw').onclick = () => {
         if (el.dataset.watching === '1') { el.dataset.userHid = '1'; stopFeed(c.id, el); }
         else { el.dataset.userHid = '0'; startFeed(c.id, el); }
@@ -980,13 +1019,13 @@ function renderCams() {
     }
     el.querySelector('.nm').textContent = camLabel(c) + (c.name && /^CAM-/i.test(c.name) ? ` · ${c.name}` : '');
     el.querySelector('.tags').innerHTML = (c.sim ? '<span class="badge sim">sim</span>' : '') + (c.calibrated ? '<span class="badge ok">on the map</span>' : '<span class="badge warn">not on the map</span>') +
-      (c.ar ? '<span class="badge info">AR</span>' : c.gyro ? '<span class="badge">gyro</span>' : '');
+      '';
     const seen = world.tracks.filter(t => t.seenBy.includes(c.id)).length;
     const detNow = Math.max(seen, (c.preview || []).length);
     const kv = (k, v) => `<div><span>${k}</span><b>${esc(v)}</b></div>`;
     el.querySelector('.meta').innerHTML = (c.pose ? kv('Position', `${c.pose.C[0].toFixed(2)}, ${c.pose.C[1].toFixed(2)} m`) + kv('Height', `${c.pose.C[2].toFixed(2)} m`) : '') +
-      kv('Detection', `${c.fps || 0} fps`) + kv('Sees now', `${detNow} ${detNow === 1 ? 'person' : 'people'}`) + kv('Tracking', c.track || (c.pose ? '—' : 'not localized')) + kv('Video', c.res || '—') +
-      (c.pose ? '' : `<div class="hint">${icon('alert', 'width:13px;height:13px;vertical-align:-2px')} ${c.ar ? 'Point it at the same person as another camera for 3 s, or tap Align → Sync on the phone.' : 'Show it a marker, run Auto-calibrate, or use floor calibration.'}</div>`);
+      kv('Detection', `${c.fps || 0} fps`) + kv('Sees now', `${detNow} ${detNow === 1 ? 'person' : 'people'}`) + kv('Video', c.res || '—') + `<div style="grid-column:1/-1"><span>Tracking</span><b>${esc(trackText(c))}</b></div>` +
+      (c.pose ? '' : `<div class="hint">${icon('alert', 'width:13px;height:13px;vertical-align:-2px')} ${c.ar ? 'Look at a marker or a scanned wall with it. No markers? Point it at the same person as another phone for 3 s.' : 'Show it a marker, run Auto-calibrate, or use floor calibration.'}</div>`);
     drawCamOverlay(el, c);
   }
   if (!world.cams.length) box.innerHTML = '<div class="card"><div class="card-b note" style="margin:0">No cameras yet. Open <b>Add a camera</b> and scan the QR code with a phone.</div></div>';
@@ -1029,11 +1068,12 @@ function fit() {
   ((simLayout && simLayout.walls) || []).forEach(w => { pts.push([w[0], w[1]]); pts.push([w[2], w[3]]); });
   world.cams.forEach(c => c.pose && pts.push([c.pose.C[0], c.pose.C[1]]));
   world.tracks.forEach(t => pts.push([t.x, t.y]));
+  ((layout && layout.markers) || []).forEach(m => pts.push([m.x, m.y]));
   ((layout && layout.walls) || []).forEach(w => { pts.push([w[0], w[1]]); pts.push([w[2], w[3]]); });
   if (!pts.length) pts.push([0, 0], [2, 2]);
   const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
   const x0 = Math.min(...xs) - 1.5, x1 = Math.max(...xs) + 1.5, y0 = Math.min(...ys) - 1.5, y1 = Math.max(...ys) + 1.5;
-  const k = Math.min(cv.width / (x1 - x0), cv.height / (y1 - y0));
+  const k = Math.min(cv.width / Math.max(6, x1 - x0), cv.height / Math.max(5, y1 - y0));
   view.cx += ((x0 + x1) / 2 - view.cx) * 0.08; view.cy += ((y0 + y1) / 2 - view.cy) * 0.08; view.k += (k - view.k) * 0.08;
 }
 const W2S = (x, y) => [cv.width / 2 + (x - view.cx) * view.k, cv.height / 2 - (y - view.cy) * view.k];
@@ -1077,6 +1117,7 @@ function draw(now) {
   // tracking markers
   ((layout && layout.markers) || []).forEach(m => {
     const [u, v] = W2S(m.x, m.y), yaw = (m.yaw || 0) * Math.PI / 180;
+    if (m.auto && !m.datum && m.sig * view.k > 5 * lw) { ctx.strokeStyle = C['map-faint']; ctx.lineWidth = lw; ctx.beginPath(); ctx.arc(u, v, m.sig * view.k, 0, Math.PI * 2); ctx.stroke(); }   // how sure its place is
     ctx.save(); ctx.translate(u, v); ctx.rotate(-yaw);
     const s = Math.max(8 * lw, m.size * view.k);
     ctx.fillStyle = C['map-ink']; ctx.strokeStyle = C['map-ink']; ctx.lineWidth = 1.5 * lw;
