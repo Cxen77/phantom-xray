@@ -1452,11 +1452,11 @@ def main():
         if want in ("auto", "room") and pick_device()[2]:
             try:
                 from room_map import RoomMap
-                SURVEY = RoomMap(os.path.join(ROOT, "data", "survey"))
+                SURVEY = RoomMap(os.path.join(os.environ.get("EYE_DATA") or os.path.join(ROOT, "data"), "survey"))
             except Exception as exc:
                 print(f"Learned room matching unavailable ({exc}); using SIFT.", flush=True)
         if SURVEY is None:
-            SURVEY = survey.SurveyMap(os.path.join(ROOT, "data", "survey"), features="disk" if want == "disk" else "sift")
+            SURVEY = survey.SurveyMap(os.path.join(os.environ.get("EYE_DATA") or os.path.join(ROOT, "data"), "survey"), features="disk" if want == "disk" else "sift")
         st = SURVEY.status()
         print(f"Survey map: {st['frames']} key images, {st['points']} points", flush=True)
     except Exception as exc:

@@ -13,6 +13,10 @@
   #xrRoot { position: fixed; inset: 0; display: none; }
   #xrCanvas { position: absolute; inset: 0; width: 100%; height: 100%; }
   #reticle { position: absolute; left: 50%; top: 50%; width: 34px; height: 34px; margin: -17px; border: 2px solid var(--yel); border-radius: 50%; display: none; pointer-events: none; }
+  #aimBox { position: fixed; left: 50%; bottom: calc(env(safe-area-inset-bottom) + 28px); transform: translateX(-50%); width: min(92vw, 420px); padding: 12px 14px; background: #0b0e15d9; border: 1px solid #ffffff1a; border-radius: 14px; color: #fff; z-index: 6; display: none; text-align: center; font: 14px var(--font-sans); }
+  #aimBox button { height: 46px; padding: 0 26px; font-size: 16px; margin-top: 10px; }
+  #aimCross { position: absolute; left: 50%; top: 50%; width: 44px; height: 44px; margin: -22px; display: none; pointer-events: none;
+    background: linear-gradient(#ff4d5e,#ff4d5e) 50% 0/2px 18px no-repeat, linear-gradient(#ff4d5e,#ff4d5e) 50% 100%/2px 18px no-repeat, linear-gradient(#ff4d5e,#ff4d5e) 0 50%/18px 2px no-repeat, linear-gradient(#ff4d5e,#ff4d5e) 100% 50%/18px 2px no-repeat; }
   #reticle::after { content: ''; position: absolute; left: 50%; top: 50%; width: 4px; height: 4px; margin: -2px; background: var(--yel); border-radius: 50%; }
   .bar { position: fixed; left: 0; right: 0; top: 0; padding: calc(env(safe-area-inset-top) + 6px) 8px 6px; display: flex; gap: 6px;
          align-items: center; background: linear-gradient(#000c, #0000); z-index: 5; flex-wrap: wrap; }
@@ -53,7 +57,7 @@
     <label>Lens <select id="lensIn"><option value="environment">Back camera</option><option value="user">Front camera</option></select></label>
     <button id="go" class="primary">Start camera</button>
     <button id="arBtn" class="primary">Start AR mode (ARCore 6-DoF tracking)</button>
-    <p class="muted small" id="startMsg">Tracking: print the EYE markers (dashboard → “Print markers”) and stick them where the layout says. The phone finds its own 3D position from them.</p>
+    <p class="muted small" id="startMsg">Tracking: print the EYE markers (dashboard → “Print markers”) and stick them anywhere, on both sides of each wall. In AR mode the phones work out where they are by themselves.</p>
   </div>
 </div>
 
@@ -64,6 +68,8 @@
 <div id="xrRoot">
   <canvas id="xrCanvas"></canvas>
   <div id="reticle"></div>
+  <div id="aimCross"></div>
+  <div id="aimBox"><div id="aimMsg"></div><button class="pill on" id="aimBtn">Cross is on the spot</button></div>
   <div class="bar"><div class="status" id="xrStatus">AR starting…</div>
     <button class="pill" id="xMark">Align</button><button class="pill" id="xExit">Exit AR</button></div>
   <div id="xrMark">
@@ -171,6 +177,7 @@ async function common() {
     if (m.on && mode !== 'xr') toast('Survey needs AR mode on this phone.', 4000);
     else toast(m.on ? 'Survey walk: walk slowly through every room, pointing the phone at the walls. Keep this phone aligned.' : 'Survey walk finished.', 6000);
   });
+  client.on('aim-target', onAimTarget);
   client.on('survey-ack', (m) => { surveyFrames = m.frames || surveyFrames; });
   client.on('reloc-result', onReloc);
   setInterval(() => {   // video mode: ask the survey map where this camera is
@@ -772,6 +779,7 @@ async function startXR() {
         }
       }).catch(() => {}).finally(() => xrDetBusy = false);
     } });
+  if (aimT) onAimTarget(aimT);
   xr.onEnd = () => location.reload();
   xr.onMarkers = (rep) => client.send({ type: 'markers-seen', ...rep });
   xr.onResidual = (r) => client.send({ type: 'refind', ...r });
@@ -787,7 +795,36 @@ async function startXR() {
   }
   catch (e) { toast('AR failed: ' + e.message, 6000); setTimeout(() => location.reload(), 2500); }
 }
+// Accuracy check: aim the cross at the spot everybody uses, tap; the sight line is averaged over half a second.
+let aimT = null, aimRun = null;
+function onAimTarget(m) {
+  aimT = m.on ? m : null; if (!aimT) aimRun = null;
+  const show = !!aimT && mode === 'xr';
+  $('aimBox').style.display = show ? 'block' : 'none'; $('aimCross').style.display = show ? 'block' : 'none';
+  if (show) $('aimMsg').innerHTML = `<b>Spot ${aimT.target}</b> · aimed ${aimT.mine}×` + (aimT.mine ? ' — now walk a few steps and aim again from another side' : ' — put the cross exactly on the spot everyone agreed on');
+}
+$('aimBtn').onclick = () => {
+  if (!aimT || aimRun) return;
+  if (!xrCam || !xr || !xr.align) { toast('This phone is not on the map yet.'); return; }
+  aimRun = { t0: performance.now() + 250, C: [0, 0, 0], d: [0, 0, 0], dd: 0, n: 0, target: aimT.target };   // the tap itself shakes the phone
+  $('aimBtn').textContent = 'Hold still…';
+};
+function aimStep(cam, info, now) {
+  const r = aimRun; if (!r || now < r.t0) return;
+  const done = (msg) => { aimRun = null; $('aimBtn').textContent = 'Cross is on the spot'; if (msg) toast(msg); };
+  if (!cam || !info.tracking || info.recovering) return done('Tracking was interrupted — try again.');
+  const K = cam.K, c = [(K.W / 2 - K.cx) / K.f, (K.H / 2 - K.cy) / (K.fy || K.f), 1], n = Math.hypot(...c);
+  const d = G.mat3Vec(G.mat3T(cam.R), c.map(v => v / n));
+  for (let i = 0; i < 3; i++) { r.C[i] += cam.C[i]; r.d[i] += d[i]; } r.n++;
+  if (now < r.t0 + 500 || r.n < 5) return;
+  const len = Math.hypot(...r.d) / r.n, spread = Math.sqrt(Math.max(0, 2 * (1 - len))) * 180 / Math.PI;
+  if (spread > 0.6) return done('The phone moved — hold still and tap again.');
+  client.send({ type: 'aim', target: r.target, C: r.C.map(v => +(v / r.n).toFixed(4)), d: r.d.map(v => +(v / r.n).toFixed(6)), cm: info.quality ? +info.quality.cm.toFixed(1) : undefined });
+  if (navigator.vibrate) navigator.vibrate(40);
+  done();
+}
 function drawXR(cam, info) {
+  aimStep(cam, info, performance.now());
   const W = xc.width, H = xc.height, now = performance.now();
   xctx.clearRect(0, 0, W, H);
   const lw = Math.max(1.5, Math.min(W, H) / 300);

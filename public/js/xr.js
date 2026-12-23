@@ -15,6 +15,8 @@
   const A = (typeof window !== 'undefined' && window.EyeAnchor) || require('./anchor.js');
   const S = [[1, 0, 0], [0, 0, -1], [0, 1, 0]]; // EYE axes <- XR axes  (XR: y up, -z forward)
 
+  const SCAN_CM = 5;   // typical error of the room scan itself, all over the room (measured: scripts/e2e.js)
+
   class EyeXR {
     static async supported() {
       try { return !!(navigator.xr && await navigator.xr.isSessionSupported('immersive-ar')); } catch (e) { return false; }
@@ -274,7 +276,14 @@
       return true;
     }
 
-    /** Same, for a picture taken a moment ago (the answer came back over the network). Void if the AR frame changed since. */
+    /** How exactly this phone knows its place, cm: its fit to the map plus the error of the map itself. */
+    quality() {
+      const q = this.solver.quality(); if (!q) return null;
+      const map = this.alignSource === 'map' ? SCAN_CM : this.alignSource === 'marker' ? this._mkCm || 0 : 0;
+      return { ...q, cm: Math.hypot(q.cm, map) };
+    }
+
+    /** Like alignFromWorld, for a picture taken a moment ago (the answer came back over the network). Void if the AR frame changed since. */
     fixFromCapture(cap, R, C, source, sp, st) {
       if (!cap || cap.epoch !== this.epoch) return false;
       return this.alignFromWorld(R, C, cap.Rcx, cap.CxRaw.map((v, i) => v - this.guard.bias[i]), source, sp, st);
@@ -391,7 +400,7 @@
         } catch (e) { console.warn('camera image', e); }
       }
       gl.bindFramebuffer(gl.FRAMEBUFFER, layer.framebuffer);
-      this.onFrame(cam, { tracking: !pose.emulatedPosition, emulated: pose.emulatedPosition, recovering: !!this.guard.hold, floorKnown: this.floorKnown, quality: this.solver.quality(), vioFixes: this.vioFixes, hit: this.hitPos, K, aligned: !!this.align, cameraAccess: this.cameraAccess });
+      this.onFrame(cam, { tracking: !pose.emulatedPosition, emulated: pose.emulatedPosition, recovering: !!this.guard.hold, floorKnown: this.floorKnown, quality: this.quality(), vioFixes: this.vioFixes, hit: this.hitPos, K, aligned: !!this.align, cameraAccess: this.cameraAccess });
     }
 
     _local(p) { return p.map((v, i) => v - this.guard.bias[i]); }   // same drift correction as the phone's own position
@@ -458,7 +467,11 @@
       const known = (L.markers || []);
       const up = G.mat3Vec(cap.Rcx, [0, 1, 0]);          // gravity in camera axes, exact from ARCore
       const sol = known.length && M.solve(d2, known, cap.W, cap.H, 60, { K: cap.K, up, upWeight: 800 * sx, pxSigma: 0.5 * sx });
-      if (sol && sol.rms < 1.6 * sx && sol.sp < 0.25) this.alignFromWorld(sol.cam.R, sol.cam.C, cap.Rcx, cap.Cx, 'marker', sol.sp, sol.st);
+      if (sol && sol.rms < 1.6 * sx && sol.sp < 0.25) {
+        const sig = known.filter(k => k.auto && !k.datum && d2.some(d => d.id === +k.id)).map(k => +k.sig || 0);
+        this._mkCm = sig.length ? 141 * Math.min(...sig) : 0;       // two directions, metres -> cm
+        this.alignFromWorld(sol.cam.R, sol.cam.C, cap.Rcx, cap.Cx, 'marker', sol.sp, sol.st);
+      }
       // Report where every marker is in this phone's own frame. The hub joins the reports of all phones into the marker map.
       if (!this.onMarkers) return;
       const Rl = G.mat3Mul(cap.Rcx, G.mat3T(S)), q = G.mat3Vec(S, cap.Cx), lc = G.camFromRC(cap.K, Rl, q), items = [];

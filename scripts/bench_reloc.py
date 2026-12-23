@@ -14,7 +14,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 root, kind = sys.argv[1], sys.argv[2]
-NQ, DRIFT = int(sys.argv[3]) if len(sys.argv) > 3 else 60, "drift" in sys.argv
+NQ, DRIFT = int(sys.argv[3]) if len(sys.argv) > 3 and sys.argv[3].isdigit() else 60, "drift" in sys.argv
 OFFSET = float(next((a[3:] for a in sys.argv if a.startswith('dt=')), 0))      # seconds between the picture and motion-capture clocks
 K = np.array([[517.3, 0, 318.6], [0, 516.5, 255.3], [0, 0, 1]])
 DIST = np.array([0.2624, -0.9531, -0.0054, 0.0026, 1.1633])
@@ -44,6 +44,19 @@ def load(p):
     return cv2.undistort(cv2.imread(p), K, DIST)
 
 
+if kind == "dump":                       # for scripts/e2e.js: undistorted pictures and true poses of both recordings
+    import json
+    out = {}
+    for name in ("fr1_desk", "fr1_desk2"):
+        rows = []
+        for i, (p, R, C) in enumerate(sequence(name)):
+            f = f"{name}_{i:04d}.jpg"
+            cv2.imwrite(os.path.join(sys.argv[3], f), load(p), [cv2.IMWRITE_JPEG_QUALITY, 90])
+            rows.append({"f": f, "R": R.tolist(), "C": C.tolist()})
+        out[name] = rows
+    with open(os.path.join(sys.argv[3], "poses.json"), "w") as fh:
+        json.dump({"K": [517.3, 516.5, 318.6, 255.3], "seq": out}, fh)
+    sys.exit(0)
 if kind == "room":
     from room_map import RoomMap
     m = RoomMap()

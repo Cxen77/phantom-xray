@@ -19,13 +19,14 @@ const { Stats } = require('./lib/stats');
 const { Recorder } = require('./lib/recorder');
 const { DiagLog } = require('./lib/diaglog');
 const { MarkerMap, changed: markersChanged } = require('./lib/marker_map');
+const { AimTest } = require('./lib/aim_test');
 
 const HTTP_PORT = +process.env.HTTP_PORT || 8080;
 const HTTPS_PORT = +process.env.HTTPS_PORT || 8443;
 const GPU_PORT = +process.env.EYE_GPU_PORT || 8765;
 const ROOT = __dirname;
 const PUB = path.join(ROOT, 'public');
-const DATA = path.join(ROOT, 'data');
+const DATA = process.env.EYE_DATA ? path.resolve(process.env.EYE_DATA) : path.join(ROOT, 'data');   // layout, token, scan, logs (models stay in data/models)
 const CERTS = path.join(ROOT, 'certs');
 fs.mkdirSync(DATA, { recursive: true });
 
@@ -278,6 +279,17 @@ setInterval(() => {
     diag.write('marker-placed', k);
   }
 }, 500);
+// Accuracy check: everyone aims at the same spots (lib/aim_test.js).
+const aimTest = new AimTest();
+function aimStatus() {
+  const r = aimTest.results();
+  broadcastViewers({ type: 'aim-status', ...r });
+  for (const c of clients.values()) if (c.role === 'camera' && !c.sim) send(c, aimInvite(c, r));
+}
+function aimInvite(c, r = aimTest.results()) {
+  const spot = r.spots[r.target - 1];
+  return { type: 'aim-target', on: r.on, target: r.target, mine: aimTest.aims.filter(a => a.target === r.target && a.cam === c.id).length, hint: spot ? spot.hint : '' };
+}
 /** Markers from the dashboard editor. One that placed itself stays automatic unless you change its numbers. */
 function cleanMarkers(list) {
   const out = (Array.isArray(list) ? list : []).slice(0, 30).map(k => {
@@ -427,8 +439,8 @@ function onConnection(ws, req) {
         c.id = id; c.role = m.role === 'camera' ? 'camera' : 'viewer'; c.name = String(m.name || id).slice(0, 32); c.sim = !!m.sim;
         clients.set(id, c); c.session = Date.now().toString(36);
         send(c, { type: 'welcome', id, layout: layoutFor(c), cams: camList(), sim: simEnabled });
-        if (c.role === 'viewer') { send(c, { type: 'sim-layout', layout: simEnabled ? simLayout : null }); send(c, surveyStatus()); }
-        else send(c, { type: 'map-ready', ready: survey.built });
+        if (c.role === 'viewer') { send(c, { type: 'sim-layout', layout: simEnabled ? simLayout : null }); send(c, surveyStatus()); if (aimTest.target) send(c, { type: 'aim-status', ...aimTest.results() }); }
+        else { send(c, { type: 'map-ready', ready: survey.built }); if (aimTest.on && !c.sim) send(c, aimInvite(c)); }
         console.log(`+ ${c.role} ${c.name} (${id}) from ${c.ip}`);
         diag.write('join', { role: c.role, id, name: c.name, ip: c.ip });
         broadcast({ type: 'peers', cams: camList() });
@@ -493,9 +505,22 @@ function onConnection(ws, req) {
         if (c.role === 'camera' && c.ar && !c.sim && c.id) markerMap.add(c.id + ':' + (c.session || 0), m);
         break;
       case 'refind': {   // a phone just saw something it knows again: how far off had it been?
-        if (c.role !== 'camera' || c.sim || !isFinite(m.cm) || !isFinite(m.deg)) break;
+        if (c.role !== 'camera' || c.sim || !Number.isFinite(m.cm) || !Number.isFinite(m.deg)) break;
         stats.add('refind_cm', +m.cm); stats.add('refind_deg', +m.deg);
         diag.write('refind', { cam: c.id, cm: +(+m.cm).toFixed(1), deg: +(+m.deg).toFixed(2), walked: +(+m.walked || 0).toFixed(1), src: String(m.src || '').slice(0, 12) });
+        break;
+      }
+      case 'aim':
+        if (c.role === 'camera' && !c.sim && c.id && m.target === aimTest.target && aimTest.add(c.id, c.name, m)) aimStatus();
+        break;
+      case 'aim-test': {
+        if (c.role !== 'viewer' || c.sim) break;
+        if (m.action === 'start') aimTest.start(); else if (m.action === 'next') aimTest.next(); else if (m.action === 'undo') aimTest.undo(); else if (m.action === 'stop') {
+          const was = aimTest.on; aimTest.stop();
+          const r = aimTest.results(), s = r.between || r.same;
+          if (was && s) { console.log(`  accuracy check: ${r.between ? 'between phones' : 'one phone with itself'} median ${s.median} cm, worst ${s.worst} cm (${s.n} aims, hands alone ${s.hand} cm)`); diag.write('accuracy', { between: r.between, same: r.same, rows: r.spots.flatMap(q => q.rows.map(w => ({ target: q.target, ...w }))).slice(0, 60) }); }
+        }
+        aimStatus();
         break;
       }
       case 'signal': { // WebRTC signalling relay

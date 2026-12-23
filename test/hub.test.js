@@ -92,11 +92,9 @@ async function integration() {
     });
   });
   await new Promise(r => fake.listen(GPU_PORT, '127.0.0.1', r));
-  const layoutLivePath = path.join(__dirname, '..', 'data', 'layout-live.json');
-  const hadLayoutLive = fs.existsSync(layoutLivePath);
-  const prevLayoutLive = hadLayoutLive ? fs.readFileSync(layoutLivePath) : null;
+  const dataDir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'eye-hub-test-'));   // never your real layout
   const hub = spawn(process.execPath, [path.join(__dirname, '..', 'server.js')], {
-    env: { ...process.env, HTTP_PORT: String(HTTP_PORT), HTTPS_PORT: String(HTTPS_PORT), EYE_GPU_PORT: String(GPU_PORT), EYE_NGROK: '0', EYE_LOG: '0' }, stdio: 'ignore' });
+    env: { ...process.env, HTTP_PORT: String(HTTP_PORT), HTTPS_PORT: String(HTTPS_PORT), EYE_GPU_PORT: String(GPU_PORT), EYE_NGROK: '0', EYE_LOG: '0', EYE_DATA: dataDir }, stdio: 'ignore' });
   try {
     let up = false;
     for (let i = 0; i < 50 && !up; i++) { await sleep(100); up = await fetch(`http://127.0.0.1:${HTTP_PORT}/api/info`).then(r => r.ok).catch(() => false); }
@@ -219,12 +217,46 @@ async function integration() {
     let autoMsg = null;
     for (let i = 0; i < 30 && !autoMsg; i++) { await sleep(20); autoMsg = arFirst.msgs.find(m => m.type === 'ar-auto-origin'); }
     ok(!!autoMsg, 'first AR phone receives ar-auto-origin even when default floor points exist');
+
+    // markers place themselves: the origin phone stands at (1, 2) turned by 90 degrees and looks at marker 5 on the wall
+    const see = (n) => { for (let k = 0; k < n; k++) arFirst.send(JSON.stringify({ type: 'markers-seen', epoch: 1, odo: 0.01 * k, q: [0.01 * k, 0, 1.4], floor: 0,
+      align: { theta: Math.PI / 2, b: [1, 2, 0] }, items: [{ id: 5, d: [2 - 0.01 * k, 0.5, 0.1], yaw: 180, mount: 'wall', size: 0.15, sp: 0.02, st: 0.01 }] })); };
+    viewer.msgs.length = 0; arFirst.msgs.length = 0; see(8);
+    const placed = (c) => c.msgs.filter(m => m.type === 'layout').map(m => m.layout.markers.find(k => k.id === 5)).filter(Boolean).pop();
+    let mk = null;
+    for (let i = 0; i < 80 && !mk; i++) { await sleep(40); mk = placed(viewer); }
+    ok(mk && mk.auto && Math.hypot(mk.x - 0.5, mk.y - 4, mk.z - 1.5) < 0.02 && Math.abs(mk.yaw + 90) < 1, `a marker nobody measured is put on the map (${mk && [mk.x, mk.y, mk.z, mk.yaw].join(', ')}, true 0.5, 4, 1.5, -90)`);
+    ok(placed(arFirst), 'the phones get it too');
+    const lay = (markers) => viewer.send(JSON.stringify({ type: 'layout', layout: { points: [], walls: [], markers, floors: [{ name: 'Ground', z: 0 }], markerSize: 0.2 } }));
+    viewer.msgs.length = 0; lay([{ ...mk, x: +mk.x.toFixed(4) }]); await sleep(80);
+    ok(placed(viewer) && placed(viewer).auto && viewer.msgs.find(m => m.type === 'layout').layout.markerSize === 0.2, 'saving the dashboard tables keeps it automatic, and stores the sheet size');
+    viewer.msgs.length = 0; lay([{ ...mk, x: 3 }]); await sleep(80);
+    ok(placed(viewer) && placed(viewer).x === 3 && !placed(viewer).auto, 'a position you type yourself wins');
+    arFirst.send(JSON.stringify({ type: 'markers-seen', odo: 'x', q: null, items: [null, { id: 1e9 }] }));   // junk
+
+    // drift found on seeing something again
+    arFirst.send(JSON.stringify({ type: 'refind', cm: 7.5, deg: 0.4, walked: 12, src: 'marker' })); arFirst.send(JSON.stringify({ type: 'refind', cm: null, deg: 1 })); await sleep(60);
+    const rf = (await fetch(`http://127.0.0.1:${HTTP_PORT}/api/stats`).then(r => r.json())).stats.refind_cm;
+    ok(rf && rf.n === 1 && rf.p50 === 7.5, 'measured drift is collected');
+
+    // accuracy check: two phones aim at one spot, the second one's map is 10 cm too high
+    const arB = await open('arB', 'camera'); await sleep(40);
+    const spot = [2, 3, 1.5], aimFrom = (ws, C, up = 0) => ws.send(JSON.stringify({ type: 'aim', target: 1, C: [C[0], C[1], C[2] + up], d: spot.map((v, i) => v - C[i]) }));
+    aimFrom(arB, [0, 0, 1.5]); await sleep(40);
+    arB.msgs.length = 0; viewer.msgs.length = 0; viewer.send(JSON.stringify({ type: 'aim-test', action: 'start' })); await sleep(60);
+    ok(arB.msgs.some(m => m.type === 'aim-target' && m.on && m.target === 1 && m.mine === 0), 'phones are asked to aim, and aims from before do not count');
+    aimFrom(arFirst, [0, 0, 1.5]); aimFrom(arFirst, [3, 0, 1.5]); aimFrom(arB, [4, 1, 1.5], 0.1); aimFrom(arB, [0, 1, 1.5], 0.1); await sleep(80);
+    const am = viewer.msgs.filter(m => m.type === 'aim-status').pop();
+    ok(am && am.between && am.between.n === 4 && Math.abs(am.between.median - 10) < 0.5 && Math.abs(am.spots[0].rows[0].height - 10) < 0.5, `the accuracy check reports the 10 cm (${am && am.between && am.between.median} cm)`);
+    arB.send(JSON.stringify({ type: 'aim-test', action: 'stop' })); await sleep(40);
+    ok(!viewer.msgs.some(m => m.type === 'aim-status' && !m.on), 'only the dashboard can end it');
+    arB.close();
     arFirst.close();
     viewer.close();
   } finally {
     hub.kill(); fake.close();
-    if (hadLayoutLive) fs.writeFileSync(layoutLivePath, prevLayoutLive);
-    else try { fs.unlinkSync(layoutLivePath); } catch (e) {}
+    await new Promise(r => { if (hub.exitCode !== null || hub.signalCode) r(); else hub.once('exit', r); });
+    try { fs.rmSync(dataDir, { recursive: true, force: true }); } catch (e) {}
   }
 }
 

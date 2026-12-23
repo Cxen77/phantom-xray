@@ -17,7 +17,7 @@
 </head>
 <body>
 <div class="no-print">
-  <b>EYE tracking markers</b> — print at <b>100% / actual size</b> (no "fit to page"), then measure the black square with a ruler and enter that size on the dashboard.
+  <b>EYE tracking markers</b> — print at <b>100% / actual size</b> (no "fit to page") and stick them anywhere: on both sides of each wall and next to the doorway, flat, at eye height, a few metres apart. They work out their own places when an AR phone walks past. If you choose another size here, enter it on the dashboard too.
   &nbsp; <button onclick="print()">Print</button> &nbsp;
   <label style="color:#eee">Black square size <input id="sz" type="number" value="150" min="40" max="155" style="width:60px"> mm</label>
   <label style="color:#eee">&nbsp; Extra ids <input id="extra" value="" placeholder="e.g. 5,6" style="width:80px"></label>
@@ -39,10 +39,10 @@ async function draw() {
       <div class="up">▲ TOP ▲</div>
       ${Markers.svg(m.id, mm)}
       <div class="cap">EYE marker #${m.id} · black square ${(mm / 10).toFixed(1)} cm</div>
-      <div class="sub">${m.mount ? (m.mount === 'wall'
+      <div class="sub">${m.auto ? 'Already on the map: leave it where it hangs. If you move it, remove its row on the dashboard.' : m.mount ? (m.mount === 'wall'
         ? `Wall: centre at (${m.x}, ${m.y}) m, ${m.z} m above the floor, facing ${m.yaw}° (0° = +x, 90° = +y). TOP edge up.`
-        : `Floor: centre at (${m.x}, ${m.y}) m, flat, TOP edge pointing toward ${((m.yaw || 0) + 90) % 360}°.`) : 'Not in the layout yet — add it on the dashboard.'}
-      Keep it flat and uncovered. Measured size must be typed on the dashboard (Tracking markers → size).</div>
+        : `Floor: centre at (${m.x}, ${m.y}) m, flat, TOP edge pointing toward ${((m.yaw || 0) + 90) % 360}°.`) : 'Stick it anywhere, TOP edge up. It places itself on the map when an AR phone looks at it.'}
+      Keep it flat and uncovered.</div>
     </div>`).join('');
 }
 document.getElementById('sz').oninput = draw; document.getElementById('extra').oninput = draw;

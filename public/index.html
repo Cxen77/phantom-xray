@@ -114,6 +114,10 @@
   table.t th { text-align: left; font-weight: 500; font-size: 12px; color: var(--muted-foreground); padding: 0 6px 8px 0; }
   table.t td { padding: 4px 6px 4px 0; }
   table.t input, table.t select { width: 100%; min-width: 0; height: 30px; padding: 0 7px; }
+  #mkTable { table-layout: fixed; }
+  #mkTable input, #mkTable select { padding: 0 4px; font-size: 12px; -moz-appearance: textfield; appearance: textfield; }
+  #mkTable input::-webkit-inner-spin-button { display: none; }
+  #mkTable th:nth-child(1) { width: 34px; } #mkTable th:nth-child(6) { width: 56px; } #mkTable th:nth-child(8) { width: 66px; } #mkTable th:nth-child(9) { width: 34px; }
   #acStatus { font: 12.5px var(--font-mono); line-height: 1.7; margin-top: 12px; }
   .note { font-size: 13px; color: var(--muted-foreground); line-height: 1.55; margin: 0 0 12px; }
 
@@ -326,6 +330,20 @@
     <section class="page" id="page-calibration">
       <div class="ph"><div><h1>Calibration</h1><p>Give every camera its position and direction on the shared map.</p></div></div>
       <div class="two">
+        <div class="col">
+          <div class="card">
+            <div class="card-h"><h3 class="card-t"><svg><use href="#i-print"/></svg>Tracking markers</h3></div>
+            <div class="card-b">
+              <ol class="steps">
+                <li><a href="/markers" target="_blank" style="color:var(--primary)">Print them</a> and stick them <b>anywhere</b>, flat, at eye height: some on <b>both sides</b> of each wall and next to the doorway. No measuring.</li>
+                <li>Start AR mode on one phone, point it at the floor once, then walk past all markers <b>there and back</b>. Look at each for 2–3 s from 1–2 m.</li>
+                <li>They appear below by themselves with their error (±). Walking the round again with another phone makes them more exact.</li>
+              </ol>
+              <table class="t" id="mkTable"></table>
+              <div class="row" style="margin-top:12px;align-items:flex-end"><label class="field">Black square on the sheets (cm) <input id="mkSize" type="number" step="0.1" min="5" max="100" style="width:90px"></label><span class="small muted" style="flex:1;min-width:180px">Moved a marker? Remove its row and save; it places itself again when a phone sees it.</span></div>
+              <div class="row" style="margin-top:12px"><button class="btn btn-sm" id="mkAdd"><svg class="i"><use href="#i-plus"/></svg>Marker</button><span class="grow"></span><button class="btn btn-sm btn-primary" id="mkSave">Save layout</button></div>
+            </div>
+          </div>
         <div class="card">
           <div class="card-h"><h3 class="card-t"><svg><use href="#i-users"/></svg>Auto-calibrate — no markers, no tape</h3></div>
           <div class="card-b">
@@ -343,11 +361,21 @@
             <div id="acStatus"></div>
           </div>
         </div>
+        </div>
         <div class="col">
+          <div class="card">
+            <div class="card-h"><h3 class="card-t"><svg><use href="#i-check"/></svg>Accuracy check — how far off is the x-ray?</h3></div>
+            <div class="card-b">
+              <p class="note">Pick a small spot everyone can see, such as a light switch. Each phone in AR mode aims its red cross at it and taps, <b>from 2 places a few steps apart</b>. If all phones knew exactly where they are, their sight lines would meet; by how much they miss is how far off one phone draws what another one sees.</p>
+              <div class="row"><button class="btn btn-primary" id="aimStart"><svg class="i"><use href="#i-play"/></svg>Start</button><button class="btn" id="aimNext">Next spot</button><button class="btn" id="aimUndo">Undo last aim</button><button class="btn btn-ghost" id="aimStop">Finish</button></div>
+              <div id="aimOut" class="note" style="margin-top:12px"></div>
+              <div id="refindOut" class="note" style="margin:0"></div>
+            </div>
+          </div>
           <div class="card">
             <div class="card-h"><h3 class="card-t"><svg><use href="#i-target"/></svg>Survey map — cameras place themselves</h3></div>
             <div class="card-b">
-              <p class="note">Walk the building once with an aligned AR phone. Afterwards any camera that sees part of the surveyed walls finds its own position and lens from one picture — no marker, no walker. Needs the detection worker.</p>
+              <p class="note">Walk slowly through every room once with an aligned AR phone, pointing it at the walls. Afterwards every camera finds its own position from one picture, and AR phones keep checking themselves against the map while they walk. Needs the detection worker.</p>
               <div class="row" style="align-items:flex-end">
                 <label class="field">Survey phone (AR mode) <select id="svCam" style="min-width:160px"></select></label>
               </div>
@@ -369,14 +397,6 @@
               <p class="note">One row per floor, with the height of its floor surface above the ground floor (metres). Cameras and people are placed on the floor they stand on; people on another floor are shown as “↑ 1 floor up”.</p>
               <table class="t" id="flTable"></table>
               <div class="row" style="margin-top:12px"><button class="btn btn-sm" id="flAdd"><svg class="i"><use href="#i-plus"/></svg>Floor</button><span class="grow"></span><button class="btn btn-sm btn-primary" id="flSave">Save layout</button></div>
-            </div>
-          </div>
-          <div class="card">
-            <div class="card-h"><h3 class="card-t"><svg><use href="#i-print"/></svg>Tracking markers</h3></div>
-            <div class="card-b">
-              <p class="note"><a href="/markers" target="_blank" style="color:var(--primary)">Print them</a> at 100% scale, measure the <b>black square</b> and stick each where listed. <b>wall</b>: centre at height z, facing yaw (0° = +x, 90° = +y). <b>floor</b>: flat, top edge pointing yaw + 90°.</p>
-              <table class="t" id="mkTable"></table>
-              <div class="row" style="margin-top:12px"><button class="btn btn-sm" id="mkAdd"><svg class="i"><use href="#i-plus"/></svg>Marker</button><span class="grow"></span><button class="btn btn-sm btn-primary" id="mkSave">Save layout</button></div>
             </div>
           </div>
         </div>
@@ -487,7 +507,17 @@ client.on('config', (c) => {
 $('simBtn').onclick = () => client.send({ type: 'sim', enabled: !simOn });
 $('resetLayout').onclick = () => { if (confirm('Clear the live map: remove all walls, markers and floor points?')) client.send({ type: 'reset-layout' }); };
 client.on('sim-layout', (m) => { simLayout = m.layout; });
-client.on('layout', (L) => { layout = L; editPts = L.points.map(p => ({ ...p })); editMk = (L.markers || []).map(m => ({ ...m })); editFl = floorsOf().map(f => ({ ...f })); renderPts(); renderMk(); renderFl(); renderFloorSeg(); });
+// Markers place themselves, so a new layout can arrive at any moment: never overwrite a table you are editing.
+const editing = { pts: false, mk: false, fl: false }, mkGone = new Set();
+client.on('layout', (L) => {
+  layout = L;
+  if (!editing.pts) { editPts = L.points.map(p => ({ ...p })); renderPts(); }
+  if (!editing.mk) { editMk = (L.markers || []).map(m => ({ ...m })); renderMk(); }
+  if (!editing.fl) { editFl = floorsOf().map(f => ({ ...f })); renderFl(); }
+  renderFloorSeg();
+});
+for (const [id, k] of [['ptTable', 'pts'], ['ptAdd', 'pts'], ['ptSq', 'pts'], ['mkTable', 'mk'], ['mkAdd', 'mk'], ['mkSize', 'mk'], ['flTable', 'fl'], ['flAdd', 'fl']])
+  for (const ev of ['input', 'click']) $(id).addEventListener(ev, (e) => { if (ev === 'input' || id.endsWith('Add') || id === 'ptSq' || e.target.closest('[data-del]')) editing[k] = true; }, true);
 client.on('world', (w) => {
   world = w;
   const now = Date.now();
@@ -562,7 +592,7 @@ function loadStats() {
     const on = recording && recording.on;
     for (const b of [$('recBtn'), $('recBtn2')]) { b.querySelector('span').textContent = on ? `Stop recording · ${recording.secs}s` : 'Record session'; b.classList.toggle('on', !!on); }
     $('recInfo').innerHTML = recording && recording.dir ? `<span class="badge ${on ? 'bad dot' : 'ok'}">${on ? 'recording' : 'saved'}</span> <code>data/sessions/${esc(recording.dir)}</code> · ${recording.messages} messages · ${recording.frames} frames · ${recording.mb} MB` : 'Not recording.';
-    renderLatencyKpi(); renderDetectorKpi();
+    renderLatencyKpi(); renderDetectorKpi(); renderRefind();
     if ($('page-latency').classList.contains('on')) drawLatChart();
   }).catch(() => {});
 }
@@ -711,7 +741,7 @@ function refreshOrigin() {
   const opts = world.cams.map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('');
   if (sel.dataset.o !== opts) { sel.innerHTML = opts || '<option value="">no cameras</option>'; sel.dataset.o = opts; if (world.cams.some(c => c.id === cur)) sel.value = cur; }
   renderSurvey();
-  renderCalStatus();
+  renderCalStatus(); renderAim();
 }
 const startAutocal = () => { if (!world.cams.length) return alert('Connect cameras first'); client.send({ type: 'autocal-start', origin: $('acOrigin').value || (world.cams[0] && world.cams[0].id) || '', personH: +$('acH').value || 1.7 }); };
 $('acStart').onclick = startAutocal;
@@ -750,6 +780,28 @@ client.on('autocal-status', (m) => {
   renderCalStatus();
 });
 
+// ---------------------------------------------------------------- accuracy check
+for (const [id, action] of [['aimStart', 'start'], ['aimNext', 'next'], ['aimUndo', 'undo'], ['aimStop', 'stop']]) $(id).onclick = () => client.send({ type: 'aim-test', action });
+let aim = { on: false, target: 0, spots: [] };
+function renderAim() {
+  $('aimStart').disabled = !aim.on && !world.cams.some(c => c.ar && !c.sim);
+  $('aimStart').lastChild.textContent = aim.on ? 'Start again' : 'Start';
+  for (const id of ['aimNext', 'aimUndo', 'aimStop']) $(id).disabled = !aim.on;
+  const line = (s, what) => s ? `<div style="margin-bottom:8px"><b style="font-size:20px;color:var(--foreground)">${s.median} cm</b> ${what}: middle value of ${s.n} aims at about ${s.dist} m, worst ${s.worst} cm${s.p95 != null ? `, 95% within ${s.p95} cm` : ''}. Shaky hands alone would give about ${s.hand} cm.</div>` : '';
+  const spots = aim.spots.filter(s => s.aims || (aim.on && s.target === aim.target));
+  $('aimOut').innerHTML = !aim.target ? (world.cams.some(c => c.ar && !c.sim) ? 'Not measured yet.' : 'Connect a phone in AR mode to start.')
+    : (aim.on ? `<div style="margin-bottom:8px"><span class="badge warn dot">spot ${aim.target}</span> everyone aims at the same spot. 3 to 5 spots in different directions give a good picture.</div>` : '')
+      + line(aim.between, 'between phones') + line(aim.same, 'one phone with itself')
+      + (spots.length ? '<table class="t"><tr><th>Spot</th><th>Phone</th><th>Distance</th><th>Off by</th><th>sideways / height</th></tr>' + spots.map(s =>
+        s.rows.map((r, i) => `<tr><td>${i ? '' : s.target}</td><td>${esc(r.name)}</td><td>${r.dist} m</td><td><b>${r.cm} cm</b></td><td>${r.side} / ${r.height} cm</td></tr>`).join('')
+        + (s.hint ? `<tr><td>${s.rows.length ? '' : s.target}</td><td colspan="4" class="muted">${s.aims} aim${s.aims === 1 ? '' : 's'}; ${esc(s.hint)}</td></tr>` : '')).join('') + '</table>' : '');
+}
+function renderRefind() {
+  const r = lastStats.refind_cm, d = lastStats.refind_deg;
+  $('refindOut').innerHTML = r ? `<b>While walking:</b> when a phone saw a marker or scanned wall again, it had drifted ${r.p50} cm${d ? ` and ${d.p50}°` : ''} in the middle case, 95% within ${r.p95} cm (${r.n} times).` : '<b>While walking:</b> each time a phone sees a marker or scanned wall again, its drift since the last one is shown here.';
+}
+client.on('aim-status', (m) => { aim = m; renderAim(); });
+
 // ---------------------------------------------------------------- layout editor
 const delBtn = (i) => `<button class="btn btn-ghost btn-icon btn-sm" data-del="${i}" title="Remove">${icon('x')}</button>`;
 function renderPts() {
@@ -761,7 +813,14 @@ function renderPts() {
   t.querySelectorAll('[data-del]').forEach(b => b.onclick = () => { editPts.splice(+b.dataset.del, 1); renderPts(); });
 }
 $('ptAdd').onclick = () => { const n = String.fromCharCode(65 + editPts.length); editPts.push({ name: n, x: 0, y: 0 }); renderPts(); };
-$('ptSave').onclick = () => { client.send({ type: 'layout', layout: { ...(layout || {}), points: editPts, markers: editMk, floors: editFl } }); };
+$('ptSave').onclick = () => {
+  // rows you did not touch: send where the marker is now, not where it was when you started editing
+  const now = new Map(((layout && layout.markers) || []).map(m => [+m.id, m]));
+  const mk = editMk.map(m => !m.touched && now.get(+m.id) || m), size = +$('mkSize').value / 100;
+  for (const m of now.values()) if (!mkGone.has(+m.id) && !mk.some(o => +o.id === +m.id)) mk.push(m);
+  editing.pts = editing.mk = editing.fl = false; mkGone.clear();
+  client.send({ type: 'layout', layout: { ...(layout || {}), points: editPts, markers: mk, markerSize: size > 0 ? size : undefined, floors: editFl } });
+};
 function renderFl() {
   const t = $('flTable');
   t.innerHTML = '<tr><th>Name</th><th>Floor height (m)</th><th></th></tr>' + editFl.map((f, i) =>
@@ -775,14 +834,15 @@ $('ptSq').onclick = () => { editPts = [{ name: 'A', x: 0, y: 0 }, { name: 'B', x
 
 function renderMk() {
   const t = $('mkTable');
-  t.innerHTML = editMk.length ? '<tr><th>id</th><th>x</th><th>y</th><th>z</th><th>yaw°</th><th>mount</th><th>size m</th><th></th></tr>' + editMk.map((m, i) =>
-    `<tr>${['id', 'x', 'y', 'z', 'yaw'].map(k => `<td><input data-i="${i}" data-k="${k}" type="number" step="${k === 'id' || k === 'yaw' ? 1 : 0.05}" value="${m[k]}"></td>`).join('')}` +
+  if (document.activeElement !== $('mkSize')) $('mkSize').value = +(100 * ((layout && layout.markerSize) || 0.15)).toFixed(1);
+  t.innerHTML = editMk.length ? '<tr><th>id</th><th>x</th><th>y</th><th>z</th><th>yaw°</th><th>mount</th><th>size m</th><th>error</th><th></th></tr>' + editMk.map((m, i) =>
+    `<tr>${['id', 'x', 'y', 'z', 'yaw'].map(k => `<td><input data-i="${i}" data-k="${k}" type="number" step="${k === 'id' || k === 'yaw' ? 1 : 0.05}" value="${+(+m[k]).toFixed(k === 'yaw' ? 0 : 2)}"></td>`).join('')}` +
     `<td><select data-i="${i}" data-k="mount"><option ${m.mount === 'wall' ? 'selected' : ''}>wall</option><option ${m.mount === 'floor' ? 'selected' : ''}>floor</option></select></td>` +
-    `<td><input data-i="${i}" data-k="size" type="number" step="0.005" value="${m.size}"></td><td style="width:34px">${delBtn(i)}</td></tr>`).join('') : '<tr><td class="muted small">No markers.</td></tr>';
-  t.querySelectorAll('input,select').forEach(inp => inp.oninput = () => { const m = editMk[+inp.dataset.i]; m[inp.dataset.k] = inp.dataset.k === 'mount' ? inp.value : +inp.value; });
-  t.querySelectorAll('[data-del]').forEach(b => b.onclick = () => { editMk.splice(+b.dataset.del, 1); renderMk(); });
+    `<td><input data-i="${i}" data-k="size" type="number" step="0.005" value="${+(+m.size).toFixed(3)}"></td><td class="small" style="white-space:nowrap">${m.auto && !m.touched ? (m.datum ? 'reference' : `± ${Math.max(1, Math.round(100 * m.sig))} cm`) : 'by hand'}</td><td style="width:34px">${delBtn(i)}</td></tr>`).join('') : '<tr><td class="muted small">No markers seen yet.</td></tr>';
+  t.querySelectorAll('input,select').forEach(inp => inp.oninput = () => { const m = editMk[+inp.dataset.i]; m.touched = true; m[inp.dataset.k] = inp.dataset.k === 'mount' ? inp.value : +inp.value; });
+  t.querySelectorAll('[data-del]').forEach(b => b.onclick = () => { mkGone.add(+editMk[+b.dataset.del].id); editMk.splice(+b.dataset.del, 1); renderMk(); });
 }
-$('mkAdd').onclick = () => { const used = new Set(editMk.map(m => m.id)); let id = 0; while (used.has(id)) id++; editMk.push({ id, x: 0, y: 0, z: 1.3, yaw: 0, mount: 'wall', size: 0.15 }); renderMk(); };
+$('mkAdd').onclick = () => { const used = new Set(editMk.map(m => m.id)); let id = 0; while (used.has(id)) id++; mkGone.delete(id); editMk.push({ id, x: 0, y: 0, z: 1.3, yaw: 0, mount: 'wall', size: (layout && layout.markerSize) || 0.15, touched: true }); renderMk(); };
 $('mkSave').onclick = () => $('ptSave').onclick();
 
 // ---------------------------------------------------------------- camera cards
