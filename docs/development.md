@@ -35,6 +35,18 @@ The end-to-end run plays in real time. Close other programs that use the graphic
 
 ## Project structure
 
+```mermaid
+flowchart LR
+    Phones["Phones and cameras"]
+    Hub["Hub<br/>Node.js"]
+    Worker["GPU worker<br/>Python"]
+
+    Phones -- "pictures, position" --> Hub
+    Hub -- "3D people" --> Phones
+    Hub -- "pictures" --> Worker
+    Worker -- "detections" --> Hub
+```
+
 ```text
 server.js              Hub: web server, WebSocket connections, worker supervision
 lib/                   Fusion, alignment, calibration, 3D skeletons, recording

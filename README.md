@@ -48,17 +48,7 @@ Phones need HTTPS to use the camera. The simplest way is [ngrok](https://ngrok.c
 
 ## How it works
 
-```mermaid
-flowchart LR
-    Phones["Phones and cameras"]
-    Hub["Hub<br/>Node.js"]
-    Worker["GPU worker<br/>Python"]
-
-    Phones -- "pictures, position" --> Hub
-    Hub -- "3D people" --> Phones
-    Hub -- "pictures" --> Worker
-    Worker -- "detections" --> Hub
-```
+Phones send pictures and their position to a Node.js hub on your computer. A Python worker on the graphics card does the detection.
 
 1. **Locate each phone** with ARCore, printed markers or the room scan.
 2. **Find people** with RF-DETR-Seg outlines, YOLO26 joints and Depth Anything V2.
