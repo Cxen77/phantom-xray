@@ -8,8 +8,8 @@ Relocalisation: any camera (phone, fixed camera, a phone behind a wall) sends on
 matched against the map and the camera's position, direction and lens angle are solved (PnP + RANSAC). No
 marker, no shared view of a person, no other camera needed.
 
-Features are SIFT (in OpenCV, no download, runs on the CPU). On the GPU laptop a learned matcher
-(SuperPoint + LightGlue, MASt3R) can replace `_features` / `_match` later for plain, low-texture walls.
+Features are SIFT (in OpenCV, no download, runs on the CPU). On the GPU laptop
+room_map.py (ALIKED + LightGlue) is used instead: same interface, finds more.
 
 Camera convention (same as the browser code): x_cam = R @ X_world + t, image x right, y down, z forward;
 world z up. K = (fx, fy, cx, cy) in pixels of the image that was sent.
@@ -32,7 +32,7 @@ RELOC_FOVS = list(range(50, 106, 5))   # lens angles tried (long image side) whe
 #   EYE_SURVEY_SIFT_CONTRAST=0.01   (SIFT keeps weaker corners; default 0.04)
 #   EYE_SURVEY_FEATURES=disk        (learned DISK features via kornia on the GPU: pip install kornia; weights download once)
 # A map is tied to the feature type it was built with: changing the type means a new survey walk.
-FEATURES = os.environ.get("EYE_SURVEY_FEATURES", "sift").lower()
+FEATURES = "disk" if os.environ.get("EYE_SURVEY_FEATURES", "").lower() == "disk" else "sift"
 SIFT_CONTRAST = float(os.environ.get("EYE_SURVEY_SIFT_CONTRAST", "0.04"))
 NFEATURES = int(os.environ.get("EYE_SURVEY_NFEATURES", "2000"))
 NEIGHBOURS = 5             # each key image is triangulated with this many nearby earlier ones (keeps long surveys fast)

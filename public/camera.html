@@ -267,7 +267,7 @@ async function requestReloc(src, sw, sh, extra) {
     const sx = shot.w / sw, sy = shot.h / sh;
     const K = extra.K ? [extra.K.f * sx, (extra.K.fy || extra.K.f) * sy, extra.K.cx * sx, extra.K.cy * sy] : undefined;
     relocPending.set(req, { ...extra, sw, sh, t: performance.now() });
-    await client.sendImage({ kind: 'reloc', req, K, fov: extra.fov }, shot.blob);
+    await client.sendImage({ kind: 'reloc', req, K, fov: extra.fov, ...(extra.hint || {}) }, shot.blob);
   } finally { setTimeout(() => { relocBusy = false; }, 400); }
 }
 function onReloc(m) {
@@ -723,7 +723,8 @@ async function startXR() {
         }
       }
       if (relocDue(nowI)) requestReloc(img, img.width, img.height, { kind: 'xr', K: { f: cap.K.f * img.width / cap.W, fy: (cap.K.fy || cap.K.f) * img.height / cap.H,
-        cx: cap.K.cx * img.width / cap.W, cy: cap.K.cy * img.height / cap.H }, cap: { Rcx: cap.Rcx, CxRaw: cap.CxRaw, epoch: cap.epoch } });
+        cx: cap.K.cx * img.width / cap.W, cy: cap.K.cy * img.height / cap.H }, cap: { Rcx: cap.Rcx, CxRaw: cap.CxRaw, epoch: cap.epoch },
+        hint: { up: [cap.Rcx[0][1], cap.Rcx[1][1], cap.Rcx[2][1]], ...(cap.cam ? { pR: cap.cam.R[0].concat(cap.cam.R[1], cap.cam.R[2]), pC: cap.cam.C } : {}) } });
       if (xrDetBusy) return;
       xrDetBusy = true;
       const tCapX = client.serverNow();

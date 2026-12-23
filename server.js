@@ -603,11 +603,14 @@ function onSurveyFrame(c, h, jpeg) {
     });
     return;
   }
+  const pR = nums(h.pR, 9), pC = nums(h.pC, 3), up = nums(h.up, 3);      // where the phone thinks it is, and which way is up
+  if (pR && pC) q.push('pR=' + pR.map(v => v.toFixed(5)).join(','), 'pC=' + pC.map(v => v.toFixed(3)).join(','));
+  if (up) q.push('up=' + up.map(v => v.toFixed(5)).join(','));
   if (isFinite(h.fov) && h.fov > 20 && h.fov < 140) q.push('fov=' + (+h.fov).toFixed(1));
   workerCall('/reloc?' + q.join('&'), jpeg, 15000).then((j) => {
     stats.add('reloc_ms', j.ms);
     send(c, { type: 'reloc-result', req: h.req, ...j });
-    if (!j.error) console.log(`  ${c.name} placed from the survey map (${j.inliers} matches, lens ${j.fov ? j.fov.toFixed(0) + '°' : 'known'})`);
+    if (!j.error && c.track && !/AR\/(map|marker)/.test(c.track)) console.log(`  ${c.name} placed from the survey map (${j.inliers} matches, lens ${j.fov ? j.fov.toFixed(0) + '°' : 'known'})`);
   });
 }
 async function surveyCommand(m) {
@@ -623,7 +626,7 @@ async function surveyCommand(m) {
     survey.collecting = null;
     if (m.action === 'build') {
       survey.busy = true; broadcastViewers(surveyStatus());
-      const j = await workerCall('/survey/build', Buffer.alloc(0), 120000);
+      const j = await workerCall('/survey/build', Buffer.alloc(0), 600000);
       survey.busy = false;
       if (isFinite(j.points)) { survey.points = j.points; survey.frames = j.frames; survey.built = j.points > 0; survey.lastBuild = j; }
       console.log(`  survey map built: ${j.points} points from ${j.frames} key images (${j.secs} s)`);

@@ -1401,7 +1401,11 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json(200, dict(r, **SURVEY.status()))
         fov = nums("fov", 1)
         t0 = time.perf_counter()
-        r = SURVEY.relocalize(img, K=K, fov=fov[0] if fov else None)
+        kw = {}
+        if hasattr(SURVEY, "glue"):
+            pr, pc, up = nums("pR", 9), nums("pC", 3), nums("up", 3)
+            kw = {"prior": {"R": pr, "C": pc} if pr and pc else None, "up": up}
+        r = SURVEY.relocalize(img, K=K, fov=fov[0] if fov else None, **kw)
         r["ms"] = round((time.perf_counter() - t0) * 1000.0, 1)
         r["w"], r["h"] = int(img.shape[1]), int(img.shape[0])
         return self._send_json(200, r)
@@ -1444,7 +1448,15 @@ def main():
     global SURVEY
     try:
         import survey
-        SURVEY = survey.SurveyMap(os.path.join(ROOT, "data", "survey"))
+        want = os.environ.get("EYE_SURVEY_FEATURES", "auto").lower()       # auto | room (learned matching, GPU) | sift | disk
+        if want in ("auto", "room") and pick_device()[2]:
+            try:
+                from room_map import RoomMap
+                SURVEY = RoomMap(os.path.join(ROOT, "data", "survey"))
+            except Exception as exc:
+                print(f"Learned room matching unavailable ({exc}); using SIFT.", flush=True)
+        if SURVEY is None:
+            SURVEY = survey.SurveyMap(os.path.join(ROOT, "data", "survey"), features="disk" if want == "disk" else "sift")
         st = SURVEY.status()
         print(f"Survey map: {st['frames']} key images, {st['points']} points", flush=True)
     except Exception as exc:

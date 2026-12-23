@@ -1,4 +1,5 @@
-"""Run: .venv/bin/python test/survey_test.py   (numpy + opencv only)
+"""Run: .venv/bin/python test/survey_test.py        (SIFT map, numpy + opencv only)
+     .venv/bin/python test/survey_test.py room   (learned matching, needs the GPU packages)
 Renders a textured room from known camera positions, builds the survey map, then checks that a new camera
 (different place, unknown lens) finds its position, direction and lens angle from one picture."""
 import os
@@ -10,6 +11,12 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import cv2  # noqa: E402
 import numpy as np  # noqa: E402
 import survey as S  # noqa: E402
+
+ROOM = "room" in sys.argv
+if ROOM:
+    from room_map import RoomMap as Map
+else:
+    Map = S.SurveyMap
 
 fails = 0
 
@@ -96,7 +103,7 @@ def ang_err(R1, R2):
 
 
 root = tempfile.mkdtemp(prefix="eye-survey-")
-m = S.SurveyMap(root)
+m = Map(root)
 ok(m.relocalize(np.zeros((H, W, 3), np.uint8)).get("error") == "no survey map yet", "relocalisation says so when there is no map")
 
 # survey walk: a phone moves across the room looking around (poses known from AR tracking)
@@ -109,8 +116,8 @@ for C, T in path:
 info = m.build()
 t2 = time.time(); m.build(); rebuild_s = time.time() - t2
 print(f"  map: {info} ({time.time() - t0:.1f} s incl. rendering)")
-ok(rebuild_s < 2, f"building the map after the walk is quick ({rebuild_s:.2f} s)")
-ok(info["points"] > 1500, f"survey builds a 3D map ({info['points']} points from {info['pairs']} image pairs)")
+ok(rebuild_s < (15 if ROOM else 2), f"building the map after the walk is quick ({rebuild_s:.2f} s)")
+ok(info["points"] > (400 if ROOM else 1500), f"survey builds a 3D map ({info['points']} points from {info['pairs']} image pairs)")
 
 # map points lie on the real walls
 P = m.points
@@ -150,11 +157,33 @@ other = cv2.cvtColor(texture(99, 640, 480), cv2.COLOR_GRAY2BGR) if texture(99, 6
 r = m.relocalize(other)
 ok("error" in r, f"a picture of another place is rejected ({r.get('error')})")
 
+# a scan with wrong poses (a few centimetres and up to a degree each, like a real phone) is straightened out
+if ROOM:
+    m3, e0 = Map(), []
+    rg = np.random.default_rng(5)
+    for C, T in path:
+        img, K, R = render(C, T, 70)
+        a = np.radians(rg.normal(0, 0.6)); dC = rg.normal(0, 0.02, 3)
+        Rz = np.array([[np.cos(a), -np.sin(a), 0], [np.sin(a), np.cos(a), 0], [0, 0, 1]])
+        m3.add_frame(img, (K[0, 0], K[1, 1], K[0, 2], K[1, 2]), R @ Rz.T, np.array(C) + dC)
+        e0.append(np.linalg.norm(dC))
+    views = [((0.2 + 0.3 * k, 0.9, 1.5), (-0.3 + 0.4 * k, 6, 1.4)) for k in range(-3, 4)]
+    err = []
+    for refine in (False, True):
+        m3.build(adjust=refine)
+        e = []
+        for C, T in views:
+            img, K, R = render(C, T, 66)
+            r = m3.relocalize(img, K=(K[0, 0], K[1, 1], K[0, 2], K[1, 2]))
+            e.append(np.linalg.norm(np.array(r["C"]) - C) if "C" in r else 1.0)
+        err.append(np.mean(e))
+    ok(err[1] < 0.03 and err[1] < 0.7 * err[0], f"scan poses {100 * np.mean(e0):.1f} cm off: new cameras are {100 * err[0]:.1f} cm off without refinement, {100 * err[1]:.1f} cm with it")
+
 # the map survives a restart
-m2 = S.SurveyMap(root)
+m2 = Map(root)
 ok(m2.status()["points"] == info["points"] and m2.status()["frames"] == len(path), "map and key images are saved to disk and loaded again")
 m2.clear()
-ok(S.SurveyMap(root).status()["points"] == 0, "clearing the map removes it from disk")
+ok(Map(root).status()["points"] == 0, "clearing the map removes it from disk")
 
 print(f"\n{fails} FAILED" if fails else "\nall survey tests passed")
 sys.exit(1 if fails else 0)
