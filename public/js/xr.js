@@ -35,7 +35,7 @@
       this.turnRate = 0; this._lastFrameT = 0;
       this._vioBias = [0, 0, 0]; this._rawPrev = null; this._holdUntil = 0;
       this._imuLinEma = 0.5; this._imuGyroEma = 0; this._lastImuT = 0; this._gravPrev = null;
-      this._bgStatic = false; this._bgStaticT = 0; this.vioFixes = 0;
+      this._bgStatic = false; this._bgStaticT = 0; this._pureRot = false; this._pureRotT = 0; this.vioFixes = 0;
       this.img = typeof document !== 'undefined' ? document.createElement('canvas') : null;
       this.imgCtx = this.img ? this.img.getContext('2d', { willReadFrequently: true }) : null;
     }
@@ -43,6 +43,14 @@
     setBgStatic(flag, now = (typeof performance !== 'undefined' ? performance.now() : Date.now())) {
       this._bgStatic = !!flag;
       this._bgStaticT = flag ? now : 0;
+    }
+
+    setVisionMotion(opts = {}, now = (typeof performance !== 'undefined' ? performance.now() : Date.now())) {
+      if ('bgStatic' in opts) this.setBgStatic(opts.bgStatic, now);
+      if ('pureRot' in opts) {
+        this._pureRot = !!opts.pureRot;
+        this._pureRotT = opts.pureRot ? now : 0;
+      }
     }
 
     _bindImu() {
@@ -151,11 +159,11 @@
       return [q[0], q[1], q[2] + this.floorOffset()];
     }
 
-    /** The hub found a small drift: world' = R(dtheta) * world + (dx, dy). Blend it into the alignment. */
-    applyCorrection(dtheta, dx, dy) {
+    /** The hub / OnlineAnchor found a drift: world' = R(dtheta) * world + (dx, dy, dz). Blend it into alignment. */
+    applyCorrection(dtheta, dx, dy, dz = 0) {
       const a = this.align; if (!a) return false;
       const c = Math.cos(dtheta), s = Math.sin(dtheta);
-      a.b = [c * a.b[0] - s * a.b[1] + dx, s * a.b[0] + c * a.b[1] + dy, a.b[2]];
+      a.b = [c * a.b[0] - s * a.b[1] + dx, s * a.b[0] + c * a.b[1] + dy, a.b[2] + (dz || 0)];
       a.theta += dtheta;
       this.alignObs = [];           // older marker sightings were in the uncorrected frame
       this.corrections = (this.corrections || 0) + 1;
@@ -424,12 +432,15 @@
       const C = [rawC[0] - this._vioBias[0], rawC[1] - this._vioBias[1], rawC[2] - this._vioBias[2]];
       const dc = Math.hypot(C[0] - s.C[0], C[1] - s.C[1], C[2] - s.C[2]);
       const speed = dc / dt;
+      const imuActive = this._lastImuT > 0 && (t - this._lastImuT) < 900;
       const imuWalk = this._imuWalk(t);
       const maxSpeed = imuWalk ? 2.8 : 1.75;
-      const bgStill = this._bgStatic && (t - this._bgStaticT) < 550 && !imuWalk;
+      const bgStill = this._bgStatic && (t - this._bgStaticT) < 650 && !imuWalk;
+      const visionRot = this._pureRot && (t - this._pureRotT) < 900 && !imuWalk;
       const zuptStill = this._imuStill(t) || bgStill;
-      // RD-VIO guard: during wrist rotation without walking steps, ARCore often hallucinates lateral/vertical translation
-      const rotDrift = (this.turnRate > 16 || instTurn > 18) && !imuWalk;
+      const notWalking = (imuActive && !imuWalk) || bgStill || visionRot;
+      // RD-VIO + Pirchheim homography guard: during pure rotation without walking steps, absorb spurious translation at ANY speed
+      const rotDrift = (this.turnRate > 8 || instTurn > 10) && notWalking;
 
       if (emulated) {
         // 3-DoF fallback during blank-wall loss: freeze translation completely into bias
@@ -439,16 +450,28 @@
         for (let i = 0; i < 3; i++) this._vioBias[i] += dRaw[i];
         this._holdUntil = t + 280;
         this.vioFixes += 1;
+      } else if (visionRot && dc > 0.002) {
+        // Server background optical flow verified H = K * R_rel * K^-1 (~0 translation) -> freeze drift
+        this._vioBias[0] += dRaw[0] * 0.97;
+        this._vioBias[1] += dRaw[1] * 0.99;
+        this._vioBias[2] += dRaw[2] * 0.97;
+        if (speed > 0.08) this.vioFixes += 1;
+      } else if (rotDrift && dc > 0.002) {
+        // Absorb 96% horizontal + 98% vertical translation induced by IMU lever-arm during pure rotation (no slow-drift gap)
+        this._vioBias[0] += dRaw[0] * 0.96;
+        this._vioBias[1] += dRaw[1] * 0.98;
+        this._vioBias[2] += dRaw[2] * 0.96;
+        if (speed > 0.12) this.vioFixes += 1;
       } else if (zuptStill && dc < 0.14) {
         // Zero-Velocity Update (ZUPT): IMU/visual flow says phone is still -> cancel blank-wall creep
-        for (let i = 0; i < 3; i++) this._vioBias[i] += dRaw[i] * 0.92;
-      } else if (rotDrift && speed > 0.28) {
-        // Absorb 85% of spurious translation generated during pure camera rotation without walking IMU steps
-        for (let i = 0; i < 3; i++) this._vioBias[i] += dRaw[i] * 0.85;
-        this.vioFixes += 1;
-      } else if (!imuWalk && Math.abs(dRaw[1]) / dt > 0.40) {
-        // Phone doesn't teleport vertically (+0.8m up into air) while stationary
-        this._vioBias[1] += dRaw[1] * 0.90;
+        for (let i = 0; i < 3; i++) this._vioBias[i] += dRaw[i] * 0.95;
+      } else {
+        // Even without rotation flag, do not let height sink/climb while not walking; damp slow turn creep without IMU steps
+        if (!imuWalk && Math.abs(dRaw[1]) > 0.002) this._vioBias[1] += dRaw[1] * 0.95;
+        if ((this.turnRate > 10 || imuActive) && !imuWalk && speed < 0.28 && dc > 0.002) {
+          this._vioBias[0] += dRaw[0] * 0.85;
+          this._vioBias[2] += dRaw[2] * 0.85;
+        }
       }
 
       const adjC = [rawC[0] - this._vioBias[0], rawC[1] - this._vioBias[1], rawC[2] - this._vioBias[2]];
@@ -491,7 +514,7 @@
     }
     _blit(tex, cw, ch) {
       const gl = this.gl;
-      const sc = Math.min(1, 480 / Math.max(cw, ch));
+      const sc = Math.min(1, 640 / Math.max(cw, ch));
       const w = Math.max(16, Math.round(cw * sc)), h = Math.max(16, Math.round(ch * sc));
       if (this.rw !== w || this.rh !== h) {
         gl.bindTexture(gl.TEXTURE_2D, this.rtex);

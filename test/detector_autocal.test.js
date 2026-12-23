@@ -290,5 +290,49 @@ for (let k = 1; k <= 16; k++) {
 ok(rotMaxDrift < 0.45 && xrRot.vioFixes >= 5,
   `RD-VIO rotation-drift clamp holds stationary phone during 100deg wrist pan (maxDrift=${rotMaxDrift.toFixed(3)}m, fixes=${xrRot.vioFixes})`);
 
+// 19. ParallaxTracker holds seated person steady during fast camera rotation & 8s pan-away gap when sceneStatic=true
+const pxScene = new ParallaxTracker();
+for (let k = 0; k < 5; k++) {
+  const dx = 1.8, dy = 0.7, d = Math.hypot(dx, dy);
+  pxScene.refine(2, { C: [0, 0, 1.3] }, { x: 1.8, y: 0.7, dist: d, ux: dx / d, uy: dy / d, sigR: 0.25, sigT: 0.16 }, 1000 + k * 200, { turnRate: 2, sceneStatic: true, pureRot: false });
+}
+let maxRotJump = 0, lastMode19 = '';
+for (let k = 0; k < 8; k++) {
+  // After 6s away, phone turns rapidly with spurious +/-0.25m ARCore jitter & 1.04m..2.07m noisy depth
+  const cx = (k % 2 ? 0.20 : -0.18), cy = (k % 2 ? -0.15 : 0.22);
+  const noisyD = k % 2 ? 1.04 : 2.07;
+  const dx = 1.8 - cx + (k % 2 ? 0.35 : -0.35), dy = 0.7 - cy + 0.25, uLen = Math.hypot(dx, dy);
+  const out = pxScene.refine(2, { C: [cx, cy, 1.3] }, { x: cx + (dx / uLen) * noisyD, y: cy + (dy / uLen) * noisyD, dist: noisyD, ux: dx / uLen, uy: dy / uLen, sigR: 0.32, sigT: 0.18 }, 8000 + k * 250, { turnRate: 35, sceneStatic: true, pureRot: true });
+  lastMode19 = out.egoMode;
+  maxRotJump = Math.max(maxRotJump, Math.hypot(out.x - 1.8, out.y - 0.7));
+}
+let brokeWalk19 = '';
+for (let k = 0; k < 8; k++) {
+  const wy = 0.7 + k * 0.28, wd = Math.hypot(1.8, wy);
+  const out = pxScene.refine(2, { C: [0, 0, 1.3] }, { x: 1.8, y: wy, dist: wd, ux: 1.8 / wd, uy: wy / wd, sigR: 0.24, sigT: 0.16 }, 11000 + k * 140, { turnRate: 0, sceneStatic: false, pureRot: false });
+  brokeWalk19 = out.egoMode;
+}
+ok(lastMode19 === 'scene-lock' && maxRotJump < 0.25 && brokeWalk19 === 'move',
+  `scene-lock holds seated person steady across rotation + 6s gap yet unlocks cleanly on walk (mode=${lastMode19}, maxJump=${maxRotJump.toFixed(3)}m, walk=${brokeWalk19})`);
+
+// 20. EyeXR blocks sub-threshold 0.16m/s slow VIO horizontal & vertical sink during camera rotation & pureRot vision check
+const xrSlow = new EyeXR();
+xrSlow._imuLinEma = 0.12; xrSlow._lastImuT = 2000;
+xrSlow.setVisionMotion({ pureRot: true }, 1000);
+xrSlow._stabilize(rotY(0), [0.0, 1.21, 0.0], 1000, false);
+let slowMaxXY = 0, slowMaxZ = 0;
+for (let k = 1; k <= 24; k++) {
+  const tMs = 1000 + k * 250;
+  xrSlow._lastImuT = tMs;
+  xrSlow.setVisionMotion({ pureRot: true }, tMs);
+  // Slow ~0.16 m/s creep in X/Z plus -0.10 m/s height drop (old speed>0.28 guard missed this completely!)
+  const fakeC = [k * 0.04, 1.21 - k * 0.025, -k * 0.03];
+  const out = xrSlow._stabilize(rotY(k * 6.0), fakeC, tMs, false);
+  slowMaxXY = Math.max(slowMaxXY, Math.hypot(out.C[0], out.C[2]));
+  slowMaxZ = Math.max(slowMaxZ, Math.abs(out.C[1] - 1.21));
+}
+ok(slowMaxXY < 0.15 && slowMaxZ < 0.08,
+  `EyeXR blocks slow 0.16m/s horizontal + vertical sink during rotation (maxXY=${slowMaxXY.toFixed(3)}m, maxZ=${slowMaxZ.toFixed(3)}m)`);
+
 console.log(fails ? `\n${fails} FAILED` : '\nall detector + autocal + fusion tests passed');
 process.exit(fails ? 1 : 0);

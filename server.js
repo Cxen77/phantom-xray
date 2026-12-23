@@ -235,6 +235,7 @@ function onFrame(c, buf) {
     else if (j.ready && j.timing) {
       stats.add('upload', up); stats.addAll('', j.timing); stats.add('hub_total', tDone - tArr); stats.add('batch', j.batch || 1);
     }
+    if (j.poseFix && !c.sim) diag.write('pose-fix', { cam: c.id, ...j.poseFix });
     send(c, { type: 'det-result', seq, ...j, hub: { up, total: tDone - tArr }, ts: tDone });
   });
 }
@@ -347,7 +348,7 @@ function cleanItems(items) {
     if (!d || typeof d !== 'object' || !isFinite(d.x) || !isFinite(d.y) || Math.abs(d.x) > 500 || Math.abs(d.y) > 500) continue;
     out.push({ cls: String(d.cls || 'person').slice(0, 24), score: num(d.score, 0, 1, 0.5), x: d.x, y: d.y, h: num(d.h, 0, 6, undefined), w: num(d.w, 0, 8, undefined),
       dist: num(d.dist, 0, 200, undefined), ux: num(d.ux, -1, 1, undefined), uy: num(d.uy, -1, 1, undefined), sigR: num(d.sigR, 0, 5, undefined), sigT: num(d.sigT, 0, 5, undefined),
-      depth: num(d.depth, 0.2, 20, undefined), ego: typeof d.ego === 'string' ? d.ego.slice(0, 12) : undefined,
+      depth: num(d.depth, 0.2, 20, undefined), ego: typeof d.ego === 'string' ? d.ego.slice(0, 12) : undefined, sceneStatic: d.sceneStatic ? true : undefined,
       tid: Number.isInteger(d.tid) ? d.tid : undefined,
       app: Array.isArray(d.app) && d.app.length <= 48 && d.app.every(v => typeof v === 'number' && isFinite(v)) ? d.app : undefined,
       emb: Array.isArray(d.emb) && d.emb.length === 64 && d.emb.every(v => typeof v === 'number' && isFinite(v)) ? d.emb : undefined,

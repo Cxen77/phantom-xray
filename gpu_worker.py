@@ -24,9 +24,10 @@ import cv2
 import numpy as np
 
 try:
-    from online_slam import OnlineAnchor
+    from online_slam import OnlineAnchor, _parse_pose as parse_slam_pose
 except Exception:
     OnlineAnchor = None
+    parse_slam_pose = None
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 MODEL_DIR = os.path.join(ROOT, "data", "models")
@@ -498,8 +499,10 @@ class CamState:
         self.dormant = []       # lost established tracks kept up to DORMANT_KEEP_S for turn-away/pan re-ID
         self.next_tid = 1
         self.emb = {}           # tid -> (learned appearance vector, frame number it was computed)
-        self.prev_gray = None   # 160px downsampled previous gray frame for BoT-SORT optical-flow CMC
+        self.prev_gray = None   # 240px downsampled previous gray frame for BoT-SORT optical-flow CMC
         self.bg_static = False
+        self.pure_rot = False
+        self.prev_pose = None
         self.anchor = None
 
     def anchor_wants_depth(self, pose, now):
@@ -518,17 +521,50 @@ class CamState:
         return self.anchor.step(img, people, pose, depth_map=depth_map, now=now)
 
 
-def estimate_cam_motion(prev_gray, img, exclude_boxes, W, H):
-    """BoT-SORT-style sparse LK optical-flow Camera Motion Compensation (CMC).
-    Estimates the affine transform M (prev -> curr in full-frame pixels) using only background
-    features (excluding person bounding boxes) and reports whether the scene background stayed still."""
+def rotation_homography(prev_pose, curr_pose, W, H):
+    """Compute projective pixel homography H_rot = K_c * (R_c * R_p^T) * K_p^-1 for pure camera rotation."""
+    if prev_pose is None or curr_pose is None or parse_slam_pose is None:
+        return None
+    p_prev = parse_slam_pose(prev_pose, W, H)
+    p_curr = parse_slam_pose(curr_pose, W, H)
+    if p_prev is None or p_curr is None:
+        return None
+    K_p, _, R_p, _, _ = p_prev
+    K_c, _, R_c, _, _ = p_curr
+    try:
+        return K_c @ (R_c @ R_p.T) @ np.linalg.inv(K_p)
+    except np.linalg.LinAlgError:
+        return None
+
+
+def verify_pure_rotation(p0_full, p1_full, H_rot, W):
+    """Pirchheim-style pure-rotation homography test: H_rot = K_curr * (R_curr * R_prev^T) * K_prev^-1.
+    If static background features follow H_rot within ~5 px (scaled to 640w) despite camera rotation or
+    ARCore reported displacement, the camera underwent rotation-only motion with ~0 physical translation."""
+    if p0_full is None or p1_full is None or len(p0_full) < 10 or H_rot is None:
+        return False
+    if float(np.ptp(p0_full[:, 0])) < W * 0.20:
+        return False
+    p0_h = np.hstack([p0_full, np.ones((len(p0_full), 1), dtype=np.float64)])
+    q = (H_rot @ p0_h.T).T
+    if not np.all(np.abs(q[:, 2]) > 1e-4):
+        return False
+    uv_rot = q[:, :2] / q[:, 2:3]
+    err_norm = float(np.median(np.linalg.norm(uv_rot - p1_full, axis=1))) * (640.0 / max(1.0, float(W)))
+    return err_norm < 5.0
+
+
+def estimate_cam_motion(prev_gray, img, exclude_boxes, W, H, return_pts=False, H_rot=None):
+    """BoT-SORT + Kalal Forward-Backward sparse LK optical-flow Camera Motion Compensation (CMC).
+    When `H_rot` is available, seeds PyrLK with the predicted pure-rotation flow so rapid whip-pans
+    (10-40 deg/frame) track sub-pixel cleanly without losing track or faking `bg_static`."""
     if img is None or W < 48 or H < 48:
-        return None, False, prev_gray
-    ws = 160
+        return (None, False, prev_gray, None, None) if return_pts else (None, False, prev_gray)
+    ws = 240
     hs = max(48, int(round(ws * H / max(1, W))))
     small = cv2.resize(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY), (ws, hs), interpolation=cv2.INTER_AREA)
     if prev_gray is None or prev_gray.shape != small.shape:
-        return None, False, small
+        return (None, False, small, None, None) if return_pts else (None, False, small)
     mask = np.full((hs, ws), 255, dtype=np.uint8)
     sx, sy = ws / float(W), hs / float(H)
     for bx, by, bw, bh in exclude_boxes or ():
@@ -538,26 +574,50 @@ def estimate_cam_motion(prev_gray, img, exclude_boxes, W, H):
         y1 = min(hs, int((by + 1.12 * bh) * sy))
         if x1 > x0 and y1 > y0:
             mask[y0:y1, x0:x1] = 0
-    pts0 = cv2.goodFeaturesToTrack(prev_gray, maxCorners=80, qualityLevel=0.02, minDistance=8, mask=mask)
-    if pts0 is None or len(pts0) < 6:
-        return None, False, small
-    pts1, st, _ = cv2.calcOpticalFlowPyrLK(prev_gray, small, pts0, None, winSize=(15, 15), maxLevel=2)
-    if pts1 is None or st is None:
-        return None, False, small
-    ok = st.ravel() == 1
-    if int(ok.sum()) < 6:
-        return None, False, small
+    pts0 = cv2.goodFeaturesToTrack(prev_gray, maxCorners=100, qualityLevel=0.02, minDistance=8, mask=mask)
+    if pts0 is None or len(pts0) < 8:
+        return (None, False, small, None, None) if return_pts else (None, False, small)
+    S_up = np.array([[1.0 / sx, 0.0, 0.0], [0.0, 1.0 / sy, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+    S_dn = np.array([[sx, 0.0, 0.0], [0.0, sy, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+    lk_kw = {"winSize": (21, 21), "maxLevel": 4}
+    init1 = None
+    flags_fw = 0
+    if H_rot is not None:
+        H_s = S_dn @ H_rot @ S_up
+        p0_2 = pts0.reshape(-1, 2).astype(np.float64)
+        q = (H_s @ np.hstack([p0_2, np.ones((len(p0_2), 1))]).T).T
+        ok_q = np.abs(q[:, 2]) > 1e-4
+        if int(ok_q.sum()) >= 12:
+            uv_s = np.where(ok_q[:, None], q[:, :2] / np.where(ok_q[:, None], q[:, 2:3], 1.0), p0_2)
+            in_b = (uv_s[:, 0] >= 1) & (uv_s[:, 0] < ws - 1) & (uv_s[:, 1] >= 1) & (uv_s[:, 1] < hs - 1)
+            if int(in_b.sum()) >= 10:
+                pts0 = pts0[in_b]
+                init1 = uv_s[in_b].reshape(-1, 1, 2).astype(np.float32)
+                flags_fw = cv2.OPTFLOW_USE_INITIAL_FLOW
+    pts1, st1, _ = cv2.calcOpticalFlowPyrLK(prev_gray, small, pts0, init1, flags=flags_fw, **lk_kw)
+    if pts1 is None or st1 is None:
+        return (None, False, small, None, None) if return_pts else (None, False, small)
+    pts_b, st2, _ = cv2.calcOpticalFlowPyrLK(small, prev_gray, pts1, pts0.copy(), flags=cv2.OPTFLOW_USE_INITIAL_FLOW, **lk_kw)
+    if pts_b is None or st2 is None:
+        return (None, False, small, None, None) if return_pts else (None, False, small)
+    fb_err = np.linalg.norm(pts_b.reshape(-1, 2) - pts0.reshape(-1, 2), axis=1)
+    ok = (st1.ravel() == 1) & (st2.ravel() == 1) & (fb_err < 2.2)
+    if int(ok.sum()) < 8:
+        return (None, False, small, None, None) if return_pts else (None, False, small)
     p0 = pts0[ok].reshape(-1, 2)
     p1 = pts1[ok].reshape(-1, 2)
     med_px = float(np.median(np.linalg.norm(p1 - p0, axis=1)))
     bg_static = (med_px / sx) < 4.5
-    M_s, _ = cv2.estimateAffinePartial2D(p0, p1, method=cv2.RANSAC, ransacReprojThreshold=2.5)
+    M_s, _ = cv2.estimateAffine2D(p0, p1, method=cv2.RANSAC, ransacReprojThreshold=2.5)
     if M_s is None:
-        return None, bg_static, small
-    S_up = np.array([[1.0 / sx, 0.0, 0.0], [0.0, 1.0 / sy, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
-    S_dn = np.array([[sx, 0.0, 0.0], [0.0, sy, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+        M_s, _ = cv2.estimateAffinePartial2D(p0, p1, method=cv2.RANSAC, ransacReprojThreshold=2.5)
+    if M_s is None:
+        return (None, bg_static, small, None, None) if return_pts else (None, bg_static, small)
     M3 = np.vstack([M_s, [0.0, 0.0, 1.0]])
     M = (S_up @ M3 @ S_dn)[:2, :]
+    if return_pts:
+        scale_vec = np.array([[1.0 / sx, 1.0 / sy]], dtype=np.float64)
+        return M, bg_static, small, p0.astype(np.float64) * scale_vec, p1.astype(np.float64) * scale_vec
     return M, bg_static, small
 
 
@@ -867,12 +927,37 @@ def _recover_track(p, candidates, used_tids):
     return best
 
 
+def _person_anchor_pt(p):
+    """Central torso structural point + vertical torso span (Zhan et al. central-axis representation)."""
+    kp = p.get("kp")
+    bx, by, bw, bh = p["bbox"]
+    if kp:
+        core = [kp[i] for i in (5, 6, 11, 12) if i < len(kp) and kp[i][2] > 0.35]
+        if len(core) >= 2:
+            tx = sum(k[0] for k in core) / len(core)
+            ty = sum(k[1] for k in core) / len(core)
+            ys = [k[1] for k in core]
+            span = max(36.0, max(ys) - min(ys), float(bh) * 0.38)
+            return tx, ty, span
+    return float(bx) + float(bw) * 0.5, float(by) + float(bh) * 0.38, max(36.0, float(bh) * 0.42)
+
+
 def _smooth_track_depth(tr, p, now):
-    """Reject sudden single-frame background-bleed depth spikes when bounding box scale stayed constant."""
+    """Reject sudden background-bleed depth spikes using both short-term smoothness and long-horizon
+    scale-invariant pinhole reference (depth * torso_px = const across pan-aways)."""
     fg = p.get("depth")
     if fg is None:
         return
     bh = float(p["bbox"][3])
+    _, _, span = _person_anchor_pt(p)
+    d_ref = tr.get("d_ref")
+    if d_ref and (now - d_ref[2]) < 30.0 and d_ref[1] > 10.0:
+        expected_d = d_ref[0] * (d_ref[1] / max(18.0, span))
+        if 0.45 <= expected_d <= 12.0 and (fg < expected_d * 0.56 or fg > expected_d * 1.72):
+            if p.get("sceneStatic") or tr.get("hits", 0) >= 2:
+                p["depth"] = round(expected_d, 2)
+                tr["depth"] = p["depth"]
+                return
     hist = tr.setdefault("d_hist", [])
     recent = [h for h in hist if now - h[2] < 2.5]
     if len(recent) >= 2:
@@ -889,9 +974,15 @@ def _smooth_track_depth(tr, p, now):
     recent.append((fg, bh, now))
     tr["d_hist"] = recent[-5:]
     tr["depth"] = p["depth"]
+    if len(recent) >= 2:
+        med_val = float(np.median([h[0] for h in recent]))
+        if d_ref is None:
+            tr["d_ref"] = (med_val, span, now)
+        else:
+            tr["d_ref"] = (0.75 * d_ref[0] + 0.25 * med_val, 0.75 * d_ref[1] + 0.25 * span, now)
 
 
-def assign_ids(people, cam, conf, now, M=None, img=None):
+def assign_ids(people, cam, conf, now, M=None, img=None, H_rot=None):
     """Give each person this camera's own stable id (`tid`). Weak detections (score under the threshold) are
     kept only when they continue an established track, which bridges short dips in confidence.
     Before matching, previous track boxes are compensated for camera rotation/pan using affine CMC `M`
@@ -922,6 +1013,7 @@ def assign_ids(people, cam, conf, now, M=None, img=None):
 
     out = []
     for i, p in enumerate(people):
+        tx_c, ty_c, span_c = _person_anchor_pt(p)
         j = by_person.get(i)
         if j is not None:
             tr = cam.tracks[j]
@@ -937,8 +1029,28 @@ def assign_ids(people, cam, conf, now, M=None, img=None):
                     tr["app"] = blend_app(tr.get("app"), p["app"])
                 if p.get("emb"):
                     tr["emb"] = p["emb"]
+                if (M is not None or H_rot is not None) and tr.get("prev_pt") is not None and (now - tr["t"]) < 0.85:
+                    px_o, py_o = tr["prev_pt"]
+                    errs = []
+                    if M is not None:
+                        wx = float(M[0, 0] * px_o + M[0, 1] * py_o + M[0, 2])
+                        wy = float(M[1, 0] * px_o + M[1, 1] * py_o + M[1, 2])
+                        errs.append(float(np.hypot(tx_c - wx, ty_c - wy)))
+                    if H_rot is not None and getattr(cam, "pure_rot", False):
+                        qh = H_rot @ np.array([px_o, py_o, 1.0], dtype=np.float64)
+                        if abs(float(qh[2])) > 1e-4:
+                            errs.append(float(np.hypot(tx_c - float(qh[0] / qh[2]), ty_c - float(qh[1] / qh[2]))))
+                    if errs:
+                        rel_shift = min(errs) / max(32.0, span_c)
+                        bh_o = float(tr.get("prev_bh") or p["bbox"][3])
+                        scale_rel = abs(float(p["bbox"][3]) - bh_o) / max(32.0, bh_o)
+                        ema = 0.55 * float(tr.get("bg_shift_ema", rel_shift)) + 0.45 * rel_shift
+                        tr["bg_shift_ema"] = ema
+                        if tr["hits"] >= 3 and ema < 0.075 and scale_rel < 0.14:
+                            p["sceneStatic"] = True
                 _smooth_track_depth(tr, p, now)
             tr["bbox"], tr["t"] = p["bbox"], now
+            tr["prev_pt"], tr["prev_bh"] = (tx_c, ty_c), float(p["bbox"][3])
         else:
             if p["score"] < conf:
                 continue
@@ -951,6 +1063,8 @@ def assign_ids(people, cam, conf, now, M=None, img=None):
                 tr["bbox"], tr["t"] = p["bbox"], now
                 tr["weak"] = 0
                 tr["hits"] = tr.get("hits", 0) + 1
+                tr["bg_shift_ema"] = 0.0
+                tr["prev_pt"], tr["prev_bh"] = (tx_c, ty_c), float(p["bbox"][3])
                 if p.get("app"):
                     tr["app"] = blend_app(tr.get("app"), p["app"], 0.75)
                 if p.get("emb"):
@@ -959,6 +1073,7 @@ def assign_ids(people, cam, conf, now, M=None, img=None):
             else:
                 tr = {"tid": cam.next_tid, "bbox": p["bbox"], "t": now, "hits": 1, "weak": 0,
                       "app": p.get("app"), "emb": p.get("emb"), "depth": p.get("depth"),
+                      "prev_pt": (tx_c, ty_c), "prev_bh": float(p["bbox"][3]),
                       "d_hist": [(p["depth"], float(p["bbox"][3]), now)] if p.get("depth") is not None else []}
                 cam.next_tid += 1
                 cam.tracks.append(tr)
@@ -968,7 +1083,7 @@ def assign_ids(people, cam, conf, now, M=None, img=None):
     return out
 
 
-def build_dets(pose_res, seg_res, H, conf, show_objects, want_outline, cam, now, img=None, depth_map=None):
+def build_dets(pose_res, seg_res, H, conf, show_objects, want_outline, cam, now, img=None, depth_map=None, pose=None):
     people = pose_people(pose_res, H, min(conf, LOW_CONF))
     others = []
     if seg_res is not None:
@@ -1044,13 +1159,20 @@ def build_dets(pose_res, seg_res, H, conf, show_objects, want_outline, cam, now,
                 continue
             kept.append(p)
         people = kept
-    M = None
+    M, H_rot = None, None
     if img is not None and W >= 48 and H >= 48:
         excl = [p["bbox"] for p in people] + [t["bbox"] for t in cam.tracks]
-        M, cam.bg_static, cam.prev_gray = estimate_cam_motion(getattr(cam, "prev_gray", None), img, excl, W, H)
+        H_rot = rotation_homography(getattr(cam, "prev_pose", None), pose, W, H)
+        M, cam.bg_static, cam.prev_gray, p0_f, p1_f = estimate_cam_motion(
+            getattr(cam, "prev_gray", None), img, excl, W, H, return_pts=True, H_rot=H_rot
+        )
+        cam.pure_rot = bool(cam.bg_static) or verify_pure_rotation(p0_f, p1_f, H_rot, W)
+        cam.prev_pose = pose if pose is not None else None
+    else:
+        cam.pure_rot = False
     for p in people:
         p["app"] = appearance(img, p)
-    people = assign_ids(people, cam, conf, now, M=M, img=img)
+    people = assign_ids(people, cam, conf, now, M=M, img=img, H_rot=H_rot)
     add_embeddings(people, img, cam)
     return people + others
 
@@ -1158,12 +1280,15 @@ class Batcher:
         for k, j in enumerate(live):
             tp = time.perf_counter()
             H, W = imgs[k].shape[:2]
-            dets = build_dets(pose_out[k], seg_out.get(k), H, j.conf, j.objects, j.outline, self.cams[j.cam], now, imgs[k], depth_map=depth_out.get(k))
+            dets = build_dets(pose_out[k], seg_out.get(k), H, j.conf, j.objects, j.outline, self.cams[j.cam], now, imgs[k], depth_map=depth_out.get(k), pose=j.pose)
             pose_fix = self.cams[j.cam].anchor_step(imgs[k], dets, j.pose, depth_out.get(k), now) if j.pose else None
             post_ms = (time.perf_counter() - tp) * 1000.0
             res_obj = {
                 "ready": True, "device": DEVICE_NAME, "cuda": STATE["cuda"], "w": W, "h": H,
-                "ms": round(infer_ms + depth_ms, 1), "seg": k in seg_out, "depth": k in depth_out, "bgStatic": bool(getattr(self.cams[j.cam], "bg_static", False)), "batch": len(live), "dets": dets,
+                "ms": round(infer_ms + depth_ms, 1), "seg": k in seg_out, "depth": k in depth_out,
+                "bgStatic": bool(getattr(self.cams[j.cam], "bg_static", False)),
+                "pureRot": bool(getattr(self.cams[j.cam], "pure_rot", False)),
+                "batch": len(live), "dets": dets,
                 "timing": {"queue": round((t0 - j.t_in) * 1000.0, 1), "decode": round(decode_ms, 1),
                            "infer": round(infer_ms, 1), "depth": round(depth_ms, 1), "post": round(post_ms, 1)},
             }
@@ -1199,8 +1324,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         path = urlparse(self.path).path
         if path == "/health":
+            anchors = {cid: cs.anchor.status() for cid, cs in BATCHER.cams.items() if cs.anchor is not None}
             return self._send_json(200, dict(STATE, ms_ema=round(STATE["ms_ema"], 1), batch_ema=round(STATE["batch_ema"], 2),
-                                             survey=SURVEY.status() if SURVEY else None))
+                                             survey=SURVEY.status() if SURVEY else None, anchors=anchors))
         if path == "/survey/status":
             return self._send_json(200, SURVEY.status() if SURVEY else {"error": "survey unavailable"})
         return self._send_json(404, {"error": "not found"})

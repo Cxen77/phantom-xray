@@ -349,7 +349,7 @@ async function detectViaServerOrFallback(source, sw, sh, pose = null) {
       if (j.device) gpuDevice = j.device;
       if (j.ms) gpuMs = j.ms;
       if (!wasReady && gpuReady) toast('⚡ Server detector active (' + (gpuDevice || 'GPU') + ')', 3000);
-      return { dets: j.dets || [], w: j.w || target.width, h: j.h || target.height, ready: !!j.ready, bgStatic: !!j.bgStatic, poseFix: j.poseFix || null };
+      return { dets: j.dets || [], w: j.w || target.width, h: j.h || target.height, ready: !!j.ready, bgStatic: !!j.bgStatic, pureRot: !!j.pureRot, poseFix: j.poseFix || null };
     }
   }
   if (gpuOffline && detector) {
@@ -420,7 +420,7 @@ function processDetections(dets, cam, sx = 1, sy = sx, capTime, opts = {}) {
   const fz = G.floorOf(cam, client && client.layout && client.layout.floors);
   const sc = (p) => [p[0] * sx, p[1] * sy];
   const nowP = performance.now();
-  const depthGrid = opts.depth || null, turnRate = opts.turnRate || 0;
+  const depthGrid = opts.depth || null, turnRate = opts.turnRate || 0, pureRot = !!opts.pureRot;
   for (const [k, st] of detSmooth) if (nowP - st.seen > 2200) detSmooth.delete(k);
   const out = dets.map(d => {
     const f = d.foot ? sc(d.foot) : null;
@@ -442,10 +442,10 @@ function processDetections(dets, cam, sx = 1, sy = sx, capTime, opts = {}) {
       }
       let w = G.bboxToWorld(G.onFloor(cam, fz), o.worldBox, o.foot, { kp: o.kp, hwDepth, aiDepth: d.depth, turnRate });   // people stand on this camera's floor
       if (w && o.cls === 'person' && o.tid != null && mode === 'xr') {
-        w = parallax.refine(o.tid, G.onFloor(cam, fz), w, nowP);
+        w = parallax.refine(o.tid, G.onFloor(cam, fz), w, nowP, { turnRate, sceneStatic: !!d.sceneStatic, pureRot });
       }
       const badCloth = o.cls === 'person' && !o.kp && ((gpuReady && !gpuOffline && o.score < 0.86) || (w && (w.h < 0.75 || w.h > 2.4)));
-      if (w && !badCloth && !(w.dist > 14 && (w.sigR || 0) > 1.8)) o.world = w;
+      if (w && !badCloth && !(w.dist > 14 && (w.sigR || 0) > 1.8)) { o.world = w; o.sceneStatic = !!d.sceneStatic; }
     }
     return o;
   });
@@ -460,7 +460,7 @@ function processDetections(dets, cam, sx = 1, sy = sx, capTime, opts = {}) {
     lastLat = null;
     client.send({ type: 'dets', t: Math.round(capTime || client.serverNow()), fps: +detFps.toFixed(1), lat, preview, cam: G.wireCam(cam), items: out.filter(d => d.world && d.world.dist < 45).map(d => {
       const sh = EyeDetector.normShape(d, d.worldBox || d.bbox);
-      return { cls: d.cls, score: +d.score.toFixed(2), tid: d.tid, app: d.app, emb: d.emb, depth: d.depth != null ? d.depth : undefined, ego: d.world.egoMode,
+      return { cls: d.cls, score: +d.score.toFixed(2), tid: d.tid, app: d.app, emb: d.emb, depth: d.depth != null ? d.depth : undefined, ego: d.world.egoMode, sceneStatic: d.sceneStatic || undefined,
         x: +d.world.x.toFixed(3), y: +d.world.y.toFixed(3), h: +d.world.h.toFixed(2), w: +d.world.w.toFixed(2),
         dist: +d.world.dist.toFixed(2), ux: d.world.ux != null ? +d.world.ux.toFixed(3) : undefined, uy: d.world.uy != null ? +d.world.uy.toFixed(3) : undefined,
         sigR: d.world.sigR != null ? +d.world.sigR.toFixed(2) : undefined, sigT: d.world.sigT != null ? +d.world.sigT.toFixed(2) : undefined,
@@ -731,15 +731,16 @@ async function startXR() {
       } : null;
       detectViaServerOrFallback(img, img.width, img.height, capPose).then(res => {
         if (!res || !res.ready) return;
-        if (xr && xr.setBgStatic) xr.setBgStatic(!!res.bgStatic);
+        if (xr && xr.setVisionMotion) xr.setVisionMotion({ bgStatic: !!res.bgStatic, pureRot: !!res.pureRot });
+        else if (xr && xr.setBgStatic) xr.setBgStatic(!!res.bgStatic);
         if (res.poseFix && xr && xr.align) {
-          xr.applyCorrection(res.poseFix.dtheta, res.poseFix.dx, res.poseFix.dy);
+          xr.applyCorrection(res.poseFix.dtheta, res.poseFix.dx, res.poseFix.dy, res.poseFix.dz || 0);
           sendPose();
         }
         const dets = res.dets;
         const now = performance.now(); detFps = detFps * 0.8 + 0.2 * (1000 / Math.max(1, now - xrLastDet)); xrLastDet = now;
         const sx = capW / res.w, sy = capH / res.h;
-        localDets = processDetections(dets, camAtCap || { K: cap.K }, sx, sy, tCapX, { depth: capDepth, turnRate: capTurn });
+        localDets = processDetections(dets, camAtCap || { K: cap.K }, sx, sy, tCapX, { depth: capDepth, turnRate: capTurn, pureRot: !!res.pureRot });
         const needLocalPts = (autocal && autocal.active) || !xr.align;
         if (needLocalPts) {
           const pts = dets.filter(d => d.cls === 'person').map(d => {

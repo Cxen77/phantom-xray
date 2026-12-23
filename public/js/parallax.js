@@ -17,8 +17,8 @@
   'use strict';
 
   function ParallaxTracker(opts = {}) {
-    this.winMs = opts.winMs || 3800;
-    this.staleMs = opts.staleMs || 8000;
+    this.winMs = opts.winMs || 18000;
+    this.staleMs = opts.staleMs || 25000;
     this.tracks = new Map();
   }
 
@@ -89,7 +89,7 @@
     return ws > 0 ? [sx / ws, sy / ws] : [0, 0];
   };
 
-  ParallaxTracker.prototype.refine = function (tid, cam, w, now = Date.now()) {
+  ParallaxTracker.prototype.refine = function (tid, cam, w, now = Date.now(), meta = {}) {
     if (!w || tid == null || !cam || !cam.C || !isFinite(w.dist)) return w;
     for (const [k, st] of this.tracks) if (now - st.tLast > this.staleMs) this.tracks.delete(k);
 
@@ -98,6 +98,10 @@
     const rawR = w.dist;
     const rawSigR = Math.max(0.22, w.sigR || 0.32);
     const sigT = Math.max(0.14, w.sigT || 0.22);
+    const turnRate = meta.turnRate || 0;
+    const sceneStatic = !!meta.sceneStatic;
+    const pureRot = !!meta.pureRot;
+    const rotating = pureRot || turnRate > 9;
 
     let st = this.tracks.get(tid);
     if (!st) {
@@ -126,10 +130,15 @@
     const dTheta = dAnc > 0.25 ? Math.acos(Math.max(-1, Math.min(1, rStatic / dAnc))) : 0;
     const camStep = Math.hypot(cx - st.anchor.cX, cy - st.anchor.cY);
 
-    // Alternating sawtooth noise resets directional counter; persistent same-sign drift over >= 0.5s indicates walking
+    // Background-relative visual verification: if person stays locked to static walls/chair, suppress motion breaks
     const sErr = rawR - rStatic;
-    const stepThr = Math.max(0.28, 0.9 * rawSigR);
-    if (rStatic <= 0.25 || Math.abs(sErr) > stepThr) {
+    const stepThr = Math.max(0.28, (rotating ? 1.65 : 0.9) * rawSigR);
+    if (sceneStatic) {
+      st.signedDiv *= 0.3;
+      st.divFrames = 0;
+      st.crossDiv = Math.max(0, st.crossDiv - 1);
+      st.divStartT = now;
+    } else if (rStatic <= 0.25 || Math.abs(sErr) > stepThr) {
       if (st.signedDiv !== 0 && Math.sign(sErr) !== Math.sign(st.signedDiv)) {
         st.signedDiv = sErr * 0.25;
         st.divFrames = 1;
@@ -139,18 +148,22 @@
         st.signedDiv += sErr;
         st.divFrames = (st.divFrames || 0) + 1;
       }
+      if (!rotating && dTheta > 0.10 && Math.hypot(w.x - ax, w.y - ay) > 0.50) st.crossDiv += 1;
     } else {
       st.signedDiv *= 0.4;
       st.divFrames = Math.max(0, (st.divFrames || 0) - 1);
       if (!st.divFrames) st.divStartT = now;
+      st.crossDiv = Math.max(0, st.crossDiv - 1);
     }
-    if (dTheta > 0.10 && Math.hypot(w.x - ax, w.y - ay) > 0.50) st.crossDiv += 1;
-    else st.crossDiv = Math.max(0, st.crossDiv - 1);
 
     const divDur = now - (st.divStartT || now);
-    const movedNow = (st.divFrames >= 5 && divDur >= 500 && Math.abs(st.signedDiv) > Math.max(1.10, 3.0 * rawSigR))
-      || st.crossDiv >= 4
-      || (st.divFrames >= 4 && divDur >= 450 && Math.hypot(w.x - ax, w.y - ay) > 1.8);
+    const minBreakFrames = rotating ? 7 : 5;
+    const minBreakMs = rotating ? 850 : 500;
+    const movedNow = !sceneStatic && (
+      (st.divFrames >= minBreakFrames && divDur >= minBreakMs && Math.abs(st.signedDiv) > Math.max(1.10, (rotating ? 4.2 : 3.0) * rawSigR))
+      || (!rotating && st.crossDiv >= 4)
+      || (!rotating && st.divFrames >= 4 && divDur >= 450 && Math.hypot(w.x - ax, w.y - ay) > 1.8)
+    );
     if (movedNow) st.movingUntil = now + 550;
 
     if (movedNow || now < st.movingUntil) {
@@ -167,21 +180,34 @@
       return { ...w, sigR: Math.max(0.24, rawSigR), egoMode: 'move' };
     }
 
-    st.samples.push({ cx, cy, ux, uy, r: rawR, sigR: rawSigR, sigT, t: now });
-    while (st.samples.length > 48 || (st.samples.length > 2 && now - st.samples[0].t > this.winMs)) {
-      st.samples.shift();
+    // Do not let fast camera-rotation samples poison the established stationary room anchor (ax, ay)
+    if (!rotating || st.samples.length < 3) {
+      st.samples.push({ cx, cy, ux, uy, r: rawR, sigR: rawSigR, sigT, t: now });
+      while (st.samples.length > 60 || (st.samples.length > 2 && now - st.samples[0].t > this.winMs)) {
+        st.samples.shift();
+      }
     }
 
-    // Recompute consensus center with new sample included so noise averages down quickly
+    // Recompute consensus center with clean sample history
     const meanXY = this._worldMean(st.samples);
     const rCons = (meanXY[0] - cx) * ux + (meanXY[1] - cy) * uy;
-    const nEff = Math.min(14, st.samples.length);
-    const sigCons = Math.max(0.13, (0.75 * rawSigR) / Math.sqrt(nEff));
+    const nEff = Math.min(18, st.samples.length);
+    const sigCons = Math.max(0.12, (0.72 * rawSigR) / Math.sqrt(nEff));
 
-    const tri = this._triangulate(st.samples, cx, cy, ux, uy, rawR);
+    // When person is visually glued to static background during camera rotation, lock to room anchor cleanly
+    if (sceneStatic && rotating && st.samples.length >= 3) {
+      const lx = 0.93 * meanXY[0] + 0.07 * w.x;
+      const ly = 0.93 * meanXY[1] + 0.07 * w.y;
+      st.anchor.x = meanXY[0];
+      st.anchor.y = meanXY[1];
+      return { ...w, x: lx, y: ly, dist: Math.hypot(lx - cx, ly - cy), sigR: 0.18, sigT: 0.16, egoMode: 'scene-lock' };
+    }
+
+    const tri = (!pureRot && turnRate <= 12) ? this._triangulate(st.samples, cx, cy, ux, uy, rawR) : null;
     let dist = rawR;
     let sigR = rawSigR;
     let egoMode = 'raw';
+    const maxAngleRad = (sceneStatic || rotating) ? 0.28 : 0.095;
 
     if (tri) {
       const wRaw = 1 / (rawSigR * rawSigR);
@@ -191,7 +217,7 @@
       egoMode = 'parallax';
       st.anchor.x = 0.7 * st.anchor.x + 0.3 * (cx + ux * dist);
       st.anchor.y = 0.7 * st.anchor.y + 0.3 * (cy + uy * dist);
-    } else if (camStep >= 0.08 && dTheta < 0.095 && rCons > 0.30) {
+    } else if (camStep >= 0.08 && dTheta < maxAngleRad && rCons > 0.30) {
       // Forward/backward camera ego-motion: subtract camera step using stationary consensus P_bar
       const sigSta = Math.max(0.12, sigCons + 0.02 * camStep);
       const wRaw = 1 / (rawSigR * rawSigR);
@@ -201,7 +227,7 @@
       egoMode = 'ego-lock';
       st.anchor.x = meanXY[0];
       st.anchor.y = meanXY[1];
-    } else if (dTheta < 0.09 && rCons > 0.30) {
+    } else if (dTheta < maxAngleRad && rCons > 0.30) {
       const wRaw = 1 / (rawSigR * rawSigR);
       const wSta = 1 / (sigCons * sigCons);
       dist = (wRaw * rawR + wSta * rCons) / (wRaw + wSta);

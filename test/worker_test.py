@@ -338,5 +338,40 @@ ok(len(anchor.keyframes) == 1 and fix0 is None and fix1 is None and fix2 is not 
    and fix2["inliers"] >= 24 and err_full < 0.12 and abs(yaw_full_deg + 8.0) < 1.2 and fwd_err < 0.02 and err_step < err_before,
    f"OnlineAnchor RGB-D loop closure recovered ARCore drift cleanly (inl={fix2 and fix2['inliers']}, err_full={err_full:.3f}m, yaw={yaw_full_deg:.2f}deg, fwd_err={fwd_err:.4f})")
 
+# 14. Pure-rotation homography verifier (H_rot = K * R_rel * K^-1) + sceneStatic lock + 30s scale-invariant depth
+cam14 = W.CamState()
+R_p0 = np.array([[0.0, -1.0, 0.0], [0.0, 0.0, -1.0], [1.0, 0.0, 0.0]], dtype=np.float64)
+R_p1 = R_p0 @ rz(-10.0)   # pure +10 deg pan around optical center (C unchanged in reality)
+C_fixed = np.array([0.0, 0.0, 1.5], dtype=np.float64)
+f_rot0, _ = render_wall_view(R_p0, C_fixed)
+f_rot1, _ = render_wall_view(R_p1, C_fixed)
+# Overlay a stationary seated torso in front of the scene rotated via exact same view transform
+p_rot0 = {"K": [520.0, 520.0, 320.0, 240.0], "R": R_p0.ravel().tolist(), "C": C_fixed.tolist(), "turnRate": 0.0}
+p_rot1 = {"K": [520.0, 520.0, 320.0, 240.0], "R": R_p1.ravel().tolist(), "C": [0.35, -0.25, 1.5], "turnRate": 28.0}
+dm_18 = np.full((H, 640), 1.80, dtype=np.float32)
+dm_bad = np.full((H, 640), 0.67, dtype=np.float32)
+kp_sit0 = standing_kp(340, 140, 240)
+# Project frame 0 torso into frame 1 cleanly using pure rotation R_p1 @ R_p0^T
+K3_14 = np.array([[520.0, 0, 320.0], [0, 520.0, 240.0], [0, 0, 1.0]], dtype=np.float64)
+H_01 = K3_14 @ (R_p1 @ R_p0.T) @ np.linalg.inv(K3_14)
+def warp_kp(kps, Hm):
+    out_k = []
+    for kx, ky, kc in kps:
+        q = Hm @ np.array([kx, ky, 1.0], dtype=np.float64)
+        out_k.append([round(float(q[0] / q[2]), 1), round(float(q[1] / q[2]), 1), kc])
+    return out_k
+def box_from_kp(kps):
+    xs = [k[0] for k in kps if k[2] > 0.3]
+    ys = [k[1] for k in kps if k[2] > 0.3]
+    return [min(xs) - 18, min(ys) - 15, max(xs) + 18, max(ys) + 15]
+kp_sit1 = warp_kp(kp_sit0, H_01)
+for k in range(3):
+    W.build_dets(PoseRes(Boxes([box_from_kp(kp_sit0)], [0.88]), [kp_sit0]), None, H, 0.35, False, False, cam14, t6 + 110 + k * 0.1, f_rot0, depth_map=dm_18, pose=p_rot0)
+d14_rot = W.build_dets(PoseRes(Boxes([box_from_kp(kp_sit1)], [0.88]), [kp_sit1]), None, H, 0.35, False, False, cam14, t6 + 110.35, f_rot1, depth_map=dm_18, pose=p_rot1)
+# 6s later (> old 2.5s cap), spurious 0.67m depth arrives at constant torso span -> d_ref blocks it cleanly
+d14_6s = W.build_dets(PoseRes(Boxes([box_from_kp(kp_sit1)], [0.88]), [kp_sit1]), None, H, 0.35, False, False, cam14, t6 + 116.5, f_rot1, depth_map=dm_bad, pose=p_rot1)
+ok(cam14.pure_rot and d14_rot and d14_rot[0].get("sceneStatic") and d14_6s and abs((d14_6s[0].get("depth") or 0) - 1.80) < 0.22,
+   f"pureRot homography + sceneStatic + 30s scale-invariant depth passed (pureRot={cam14.pure_rot}, sceneStatic={d14_rot and d14_rot[0].get('sceneStatic')}, depth_6s={d14_6s and d14_6s[0].get('depth')})")
+
 print(f"\n{fails} FAILED" if fails else "\nall worker tests passed")
 sys.exit(1 if fails else 0)
